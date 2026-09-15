@@ -83,6 +83,34 @@ When tags are synced for a subscriber:
 4. Deletes inverted index items for removed tags
 5. Updates the `tags` array on the PROFILE item
 
+### Managing tags from your app
+
+Once a subscriber exists, add or remove tags without replacing the whole set. Both paths union (`add`, `merge`) or subtract (`delete`) against the existing tags, update the inverted index for the delta only, and return the resulting tag list.
+
+Invoke TagsFn (function name `<STACK_NAME>-tags`, also emitted as the `TagsFnName` stack output):
+
+```typescript
+import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
+
+const lambda = new LambdaClient({});
+
+const result = await lambda.send(
+  new InvokeCommand({
+    FunctionName: "Mailshot-tags",
+    Payload: JSON.stringify({
+      email: "user@example.com",
+      action: "add", // "add" | "delete" | "merge"
+      tags: ["beta-users"],
+    }),
+  }),
+);
+
+const { tags } = JSON.parse(Buffer.from(result.Payload!).toString());
+// tags → ["product-updates", "beta-users"]
+```
+
+`add` and `merge` both union the given tags into the subscriber's set. `delete` removes them. The function throws if the subscriber does not exist, `tags` is empty, or the action is unknown.
+
 ## Lifecycle states
 
 ```

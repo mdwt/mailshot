@@ -261,6 +261,21 @@ export interface SubscribeInput {
   subscriber: Subscriber;
 }
 
+// ── Tags input (TagsFn, invoked directly by the app) ───────────────────────
+
+export type TagsAction = "add" | "delete" | "merge";
+
+export interface TagsInput {
+  email: string;
+  action: TagsAction; // add and merge both union into the existing set; delete subtracts
+  tags: string[];
+}
+
+export interface TagsResult {
+  email: string;
+  tags: string[]; // resulting tag set after the operation
+}
+
 // ── Broadcast ──────────────────────────────────────────────────────────────
 
 export interface BroadcastFilters {

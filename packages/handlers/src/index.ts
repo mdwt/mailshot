@@ -6,6 +6,7 @@ export { handler as unsubscribeHandler } from "./handlers/unsubscribe.js";
 export { handler as bounceHandlerHandler } from "./handlers/bounce-handler.js";
 export { handler as engagementHandlerHandler } from "./handlers/engagement-handler.js";
 export { handler as sequenceExitHandler } from "./handlers/sequence-exit.js";
+export { handler as tagsHandler } from "./handlers/tags.js";
 
 /** Absolute path to the handlers TypeScript source directory. Used by CDK constructs. */
 export const HANDLERS_SRC_DIR = path.join(__dirname, "../src");

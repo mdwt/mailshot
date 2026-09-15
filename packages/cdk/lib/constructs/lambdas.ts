@@ -23,6 +23,7 @@ export interface LambdasProps {
   dataTtlDays?: number;
   replyForwardTo?: string;
   broadcastFnName: string;
+  tagsFnName: string;
   logLevel?: string;
   handlersPath?: string;
 }
@@ -36,6 +37,7 @@ export class LambdasConstruct extends Construct {
   public readonly sequenceExitFn: nodejs.NodejsFunction;
   public readonly subscribeFn: nodejs.NodejsFunction;
   public readonly broadcastFn: nodejs.NodejsFunction;
+  public readonly tagsFn: nodejs.NodejsFunction;
   public readonly broadcastQueue: sqs.Queue;
   public readonly replyHandlerFn?: nodejs.NodejsFunction;
   public readonly unsubscribeFnUrl: string;
@@ -205,6 +207,20 @@ export class LambdasConstruct extends Construct {
     });
 
     props.table.grantReadWriteData(this.subscribeFn);
+
+    // ── TagsFn (invoked directly by the app via Lambda.invoke) ────────
+    this.tagsFn = new nodejs.NodejsFunction(this, "TagsFn", {
+      functionName: props.tagsFnName,
+      entry: path.join(handlersPath, "handlers/tags.ts"),
+      handler: "handler",
+      runtime: lambda.Runtime.NODEJS_22_X,
+      memorySize: 128,
+      timeout: cdk.Duration.seconds(10),
+      environment: commonEnv,
+      bundling: commonBundling,
+    });
+
+    props.table.grantReadWriteData(this.tagsFn);
 
     // ── Broadcast SQS queue + DLQ ─────────────────────────────────────
     const broadcastDlq = new sqs.Queue(this, "BroadcastSendDLQ", {

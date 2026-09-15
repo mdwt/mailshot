@@ -3,7 +3,6 @@ import {
   GetItemCommand,
   PutItemCommand,
   UpdateItemCommand,
-  DeleteItemCommand,
   QueryCommand,
   ScanCommand,
   BatchGetItemCommand,
@@ -35,6 +34,7 @@ import type {
   BroadcastFilters,
 } from "@mailshot/shared";
 import { createLogger } from "./logger.js";
+import { syncTags } from "./tags.js";
 
 const logger = createLogger("dynamo-client");
 const dynamo = new DynamoDBClient({});
@@ -387,79 +387,8 @@ export async function setProfileFlag(
 
 // ── Tags (inverted index) ──────────────────────────────────────────────────
 
-export async function syncTags(tableName: string, email: string, newTags: string[]): Promise<void> {
-  logger.info("Syncing tags", { email, tagCount: newTags.length });
-  const pk = subscriberPK(email);
-
-  // Read current tags from PROFILE
-  const profile = await getSubscriberProfile(tableName, email);
-  const currentTags = new Set<string>(
-    profile && Array.isArray((profile as Record<string, unknown>).tags)
-      ? ((profile as Record<string, unknown>).tags as string[])
-      : [],
-  );
-  const desired = new Set(newTags);
-
-  // Tags to add (in desired but not in current)
-  const toAdd = newTags.filter((t) => !currentTags.has(t));
-  // Tags to remove (in current but not in desired)
-  const toRemove = [...currentTags].filter((t) => !desired.has(t));
-
-  // Write new inverted index items
-  const now = new Date().toISOString();
-  for (const tag of toAdd) {
-    await dynamo.send(
-      new PutItemCommand({
-        TableName: tableName,
-        Item: marshall({
-          PK: tagPK(tag),
-          SK: pk,
-          email,
-          taggedAt: now,
-        }),
-      }),
-    );
-  }
-
-  // Delete removed inverted index items
-  for (const tag of toRemove) {
-    await dynamo.send(
-      new DeleteItemCommand({
-        TableName: tableName,
-        Key: marshall({ PK: tagPK(tag), SK: pk }),
-      }),
-    );
-  }
-
-  // Update tags String Set on PROFILE
-  if (newTags.length > 0) {
-    await dynamo.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: marshall({ PK: pk, SK: PROFILE_SK }),
-        UpdateExpression: "SET #tags = :tags, updatedAt = :now",
-        ExpressionAttributeNames: { "#tags": "tags" },
-        ExpressionAttributeValues: marshall({
-          ":tags": newTags,
-          ":now": now,
-        }),
-      }),
-    );
-  } else if (toRemove.length > 0) {
-    // All tags removed — delete the attribute
-    await dynamo.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: marshall({ PK: pk, SK: PROFILE_SK }),
-        UpdateExpression: "REMOVE #tags SET updatedAt = :now",
-        ExpressionAttributeNames: { "#tags": "tags" },
-        ExpressionAttributeValues: marshall({ ":now": now }),
-      }),
-    );
-  }
-
-  logger.info("Tags synced", { email, added: toAdd.length, removed: toRemove.length });
-}
+// Tag mutations live in ./tags.ts; re-exported here for backwards compatibility.
+export { syncTags } from "./tags.js";
 
 export async function getSubscriberEmailsByTag(tableName: string, tag: string): Promise<string[]> {
   logger.debug("Querying subscribers by tag", { tag });

@@ -75,6 +75,7 @@ export class MailshotStack extends cdk.Stack {
       eventBusName: config.eventBusName,
       dataTtlDays: config.dataTtlDays,
       broadcastFnName: `${config.stackName}-broadcast`,
+      tagsFnName: `${config.stackName}-tags`,
       replyForwardTo,
       handlersPath: props.handlersPath,
     });
@@ -178,6 +179,9 @@ export class MailshotStack extends cdk.Stack {
     });
     new cdk.CfnOutput(this, "BroadcastFnName", {
       value: lambdas.broadcastFn.functionName,
+    });
+    new cdk.CfnOutput(this, "TagsFnName", {
+      value: lambdas.tagsFn.functionName,
     });
   }
 }
