@@ -68,7 +68,7 @@ mailshot sends HTML files with [LiquidJS](https://liquidjs.com/) variables rende
 Available Liquid variables in every template:
 
 - `{{ firstName }}` - subscriber's first name
-- `{{ unsubscribeUrl }}` - one-click unsubscribe link (HMAC-signed, 90-day expiry)
+- `{{ unsubscribeUrl }}` - one-click unsubscribe link (HMAC-signed, never expires)
 - Any custom attributes passed via the triggering event's `subscriberMapping.attributes`
 
 ## Sequence config types

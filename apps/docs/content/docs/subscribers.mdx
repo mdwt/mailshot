@@ -194,8 +194,9 @@ Every email includes an unsubscribe link with an HMAC-SHA256 signed token:
 https://<function-url>?token=<base64url-encoded>
 ```
 
-Token format: `email|sendTimestamp|expiryTimestamp|signature`
+Token format: `email|sendTimestamp|signature`
 
 - Signed with `UNSUBSCRIBE_SECRET` from SSM
-- Expires 90 days after the email was sent
+- Never expires, so the link and the `List-Unsubscribe` header keep working for as long as the email exists in the recipient's mailbox
 - Validated by UnsubscribeFn before processing
+- Tokens issued by earlier versions (`email|sendTimestamp|expiryTimestamp|signature`) are still accepted; their expiry is ignored

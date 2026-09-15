@@ -45,7 +45,7 @@ export const handler = async (event: {
       headers: HTML_HEADERS,
       body: htmlPage(
         "Invalid Link",
-        `<h1>Invalid Link</h1><p>This unsubscribe link is ${result.reason === "token expired" ? "expired" : "invalid"}. Please contact support if you need help.</p>`,
+        "<h1>Invalid Link</h1><p>This unsubscribe link is invalid. Please contact support if you need help.</p>",
       ),
     };
   }

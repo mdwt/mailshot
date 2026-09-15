@@ -22,3 +22,7 @@ build/
 .idea_modules/
 .playwright-mcp
 .hallmark
+
+# Wails desktop build output (apps/desktop, developed on the desktop branch)
+apps/desktop/bin/
+.task/

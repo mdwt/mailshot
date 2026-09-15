@@ -66,26 +66,11 @@ describe("unsubscribe handler", () => {
     expect(result.body).toContain("invalid");
   });
 
-  it("returns 400 for expired token", async () => {
-    mockValidateToken.mockReturnValueOnce({
-      valid: false,
-      reason: "token expired",
-    });
-
-    const result = (await handler({
-      queryStringParameters: { token: "expired-token" },
-    })) as APIGatewayProxyStructuredResultV2;
-
-    expect(result.statusCode).toBe(400);
-    expect(result.body).toContain("expired");
-  });
-
   it("unsubscribes and stops executions for valid token", async () => {
     mockValidateToken.mockReturnValueOnce({
       valid: true,
       email: "user@example.com",
       sendTimestamp: "2026-01-01T00:00:00.000Z",
-      expiryTimestamp: "2026-04-01T00:00:00.000Z",
     });
 
     const result = (await handler({

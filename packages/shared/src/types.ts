@@ -142,7 +142,6 @@ export interface CheckConditionOutput {
 export interface UnsubscribeTokenPayload {
   email: string;
   sendTimestamp: string;
-  expiryTimestamp: string;
 }
 
 // ── Email event (engagement tracking) ────────────────────────────────────────

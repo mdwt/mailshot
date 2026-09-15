@@ -1,23 +1,22 @@
 import { createHmac } from "node:crypto";
 
-const EXPIRY_DAYS = 90;
+function sign(payload: string, secret: string): string {
+  return createHmac("sha256", secret).update(payload).digest("hex");
+}
 
+// Unsubscribe tokens never expire: a subscriber must be able to opt out from
+// any email they still hold, and Gmail/Yahoo one-click unsubscribe POSTs to the
+// URL in the List-Unsubscribe header at any time.
 export function generateToken(email: string, secret: string): string {
   const sendTimestamp = new Date().toISOString();
-  const expiry = new Date(Date.now() + EXPIRY_DAYS * 24 * 3600 * 1000).toISOString();
-
-  const payload = `${email}|${sendTimestamp}|${expiry}`;
-  const signature = createHmac("sha256", secret).update(payload).digest("hex");
-
-  const token = Buffer.from(`${payload}|${signature}`).toString("base64url");
-  return token;
+  const payload = `${email}|${sendTimestamp}`;
+  return Buffer.from(`${payload}|${sign(payload, secret)}`).toString("base64url");
 }
 
 export interface ValidatedToken {
   valid: true;
   email: string;
   sendTimestamp: string;
-  expiryTimestamp: string;
 }
 
 export interface InvalidToken {
@@ -29,24 +28,22 @@ export function validateToken(token: string, secret: string): ValidatedToken | I
   try {
     const decoded = Buffer.from(token, "base64url").toString("utf8");
     const parts = decoded.split("|");
-    if (parts.length !== 4) {
+
+    // Current format: email|sendTimestamp|signature
+    // Legacy format (pre-expiry-removal): email|sendTimestamp|expiryTimestamp|signature
+    // Legacy tokens are still honoured; their expiryTimestamp is ignored.
+    if (parts.length !== 3 && parts.length !== 4) {
       return { valid: false, reason: "malformed token" };
     }
 
-    const [email, sendTimestamp, expiryTimestamp, signature] = parts;
+    const signature = parts[parts.length - 1];
+    const payload = parts.slice(0, -1).join("|");
 
-    const payload = `${email}|${sendTimestamp}|${expiryTimestamp}`;
-    const expectedSignature = createHmac("sha256", secret).update(payload).digest("hex");
-
-    if (signature !== expectedSignature) {
+    if (signature !== sign(payload, secret)) {
       return { valid: false, reason: "invalid signature" };
     }
 
-    if (new Date(expiryTimestamp) < new Date()) {
-      return { valid: false, reason: "token expired" };
-    }
-
-    return { valid: true, email, sendTimestamp, expiryTimestamp };
+    return { valid: true, email: parts[0], sendTimestamp: parts[1] };
   } catch {
     return { valid: false, reason: "invalid token format" };
   }
