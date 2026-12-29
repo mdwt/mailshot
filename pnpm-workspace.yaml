@@ -2,7 +2,6 @@ packages:
   - packages/*
   - apps/*
   - examples/*
-  - apps/desktop/frontend
   - tools
 
 onlyBuiltDependencies:

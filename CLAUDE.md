@@ -21,6 +21,7 @@ pnpm release               # Version + build + publish to npm
 # Single package
 pnpm --filter @mailshot/handlers build
 pnpm --filter @mailshot/handlers test
+pnpm studio                               # Launch Mailshot Studio locally (Next.js dev server)
 AWS_PROFILE=<profile> pnpm synth          # Synthesize CloudFormation
 AWS_PROFILE=<profile> pnpm run deploy     # Deploy to AWS — must use `pnpm run deploy`, not `pnpm deploy` (pnpm intercepts `deploy` as a built-in workspace command and it fails with ERR_PNPM_NOTHING_TO_DEPLOY)
 
@@ -33,14 +34,19 @@ pnpm --filter @mailshot/templates render  # Render .tsx → .html in build/<sequ
 
 Serverless email sequencing framework on AWS. Product-agnostic: the framework defines contracts for event ingestion, subscriber management, template rendering, and sequence execution. Users provide their own sequences (Step Functions state machines), templates (React Email → HTML), and events.
 
-### Monorepo packages (pnpm workspaces)
+### Monorepo packages & apps (pnpm workspaces)
 
-- **`shared`** - Types and constants consumed by handlers and CDK. Must build first. Exports key helpers like `subscriberPK()`, `executionSK()`, `sentSK()` for DynamoDB key construction.
-- **`handlers`** - Five Lambda functions + shared lib modules. All handlers read config from Lambda environment variables (via `lib/config.ts`).
-- **`cdk`** - AWS CDK infrastructure. Config is loaded from a root `.env` file (see `.env.example`). All config values are passed as Lambda environment variables at deploy time. Entry point: `bin/app.ts`.
-- **`mcp`** - MCP server (`@mailshot/mcp`) for interacting with the email system from Claude Code. Provides tools for subscriber management, engagement analytics, template preview, sequence inspection (`list_sequences` with `activeExecutionCount`, `list_sequence_subscribers` for "who is in sequence X"), system health, and skill sync (`sync_skills`). Spawned over stdio, uses local AWS credentials. Setup: `claude mcp add mailshot -e AWS_PROFILE=<profile> -- npx @mailshot/mcp` (reads config from `.env`).
-- **`skills`** - `@mailshot/skills` is a content-only package that ships the canonical Claude Code `SKILL.md` files (`create-sequence`, `setup-env`, `validate-sequence`, `deploy`, `teardown`, `inspect-sequence`, `import-sequence`, `send-broadcast`) plus a tiny `mailshot-sync-skills` bin and an exported `syncSkills()` function. Scaffolded user projects depend on it and run the bin in their `postinstall` hook, so any `pnpm install` (including `pnpm update @mailshot/skills`) refreshes their `.claude/skills/`. The framework repo's root `.claude/skills/` is a symlink to `packages/skills/skills/` so contributors edit the same files end users receive — there is no separate "framework dev" copy. The bin overwrites unconditionally; git is the safety net for local edits.
-- **`create`** - `create-mailshot` CLI that scaffolds new user projects. Run with `npx create-mailshot my-project`. Template files are embedded in the package. Imports `syncSkills()` from `@mailshot/skills` to drop the canonical skills into the new project at scaffold time.
+- **`packages/shared`** - Types and constants consumed by handlers, CDK, SDK, AI, and Studio. Must build first. Exports key helpers like `subscriberPK()`, `executionSK()`, `sentSK()` for DynamoDB key construction.
+- **`packages/handlers`** - Lambda functions + shared lib modules. All handlers read config from Lambda environment variables (via `lib/config.ts`).
+- **`packages/cdk`** - AWS CDK infrastructure. Config is loaded from a root `.env` file (see `.env.example`). All config values are passed as Lambda environment variables at deploy time. Entry point: `bin/app.ts`.
+- **`packages/sdk`** - Official `@mailshot/sdk` with three entry points: `@mailshot/sdk` (`Mailshot` runtime client for `emit`, `subscribe`, `tags`, `broadcast`), `@mailshot/sdk/plugin` (`definePlugin` webhook helper), and `@mailshot/sdk/admin` (`MailshotAdmin` control-plane client used as the single source of truth for DynamoDB, S3, SES, Step Functions, EventBridge, and Scheduler queries across Studio and MCP).
+- **`packages/email-components`** - `@mailshot/email-components`: React Email + `@json-render/react-email` component catalog, themes, and presets shared by Mailshot Studio's AI email designer and user templates.
+- **`packages/ai`** - `@mailshot/ai`: Ports & Adapters GenAI layer (`AiAdapterPort` + `AiAdapterRegistry`) for AI email generation and editing. Built-in adapters for `anthropic`, `bedrock` (AWS Bedrock), `openai`, `google` (Gemini), and `openai-compatible` (Ollama, LiteLLM, OpenRouter, etc.), configured via `AI_PROVIDER`, `AI_MODEL`, and provider env vars (`ANTHROPIC_API_KEY`, `AWS_BEDROCK_REGION`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `AI_BASE_URL`).
+- **`packages/mcp`** - MCP server (`@mailshot/mcp`) for interacting with the email system from Claude Code. Provides tools for subscriber management, engagement analytics, template preview, sequence inspection (`list_sequences` with `activeExecutionCount`, `list_sequence_subscribers` for "who is in sequence X"), system health, and skill sync (`sync_skills`). Spawned over stdio, uses local AWS credentials. Setup: `claude mcp add mailshot -e AWS_PROFILE=<profile> -- npx @mailshot/mcp` (reads config from `.env`).
+- **`packages/skills`** - `@mailshot/skills` is a content-only package that ships the canonical Claude Code `SKILL.md` files (`create-sequence`, `setup-env`, `validate-sequence`, `deploy`, `teardown`, `inspect-sequence`, `import-sequence`, `send-broadcast`) plus a tiny `mailshot-sync-skills` bin and an exported `syncSkills()` function. Scaffolded user projects depend on it and run the bin in their `postinstall` hook, so any `pnpm install` (including `pnpm update @mailshot/skills`) refreshes their `.claude/skills/`. The framework repo's root `.claude/skills/` is a symlink to `packages/skills/skills/` so contributors edit the same files end users receive — there is no separate "framework dev" copy. The bin overwrites unconditionally; git is the safety net for local edits.
+- **`packages/create`** - `create-mailshot` CLI that scaffolds new user projects. Run with `npx create-mailshot my-project`. Template files are embedded in the package. Imports `syncSkills()` from `@mailshot/skills` to drop the canonical skills into the new project at scaffold time and wires `@mailshot/studio`, `@mailshot/email-components`, and `@mailshot/sdk` into scaffolded projects.
+- **`apps/studio`** - `@mailshot/studio` (replaces the removed Wails `apps/desktop` app): Next.js web dashboard and visual AI Email Studio. Runs locally via `pnpm studio` (or `mailshot-studio` in scaffolded projects) using `.env` + local AWS credentials, and can also be deployed to Vercel for hosted team access. Uses `@mailshot/sdk/admin`, `@mailshot/email-components`, and `@mailshot/ai`.
+- **`apps/docs`** - Documentation site (`mailshot.dev`).
 
 ### Data flow
 
@@ -52,7 +58,7 @@ Serverless email sequencing framework on AWS. Product-agnostic: the framework de
 6. SES engagement events (delivery, open, click, bounce, complaint) → SNS → EngagementHandlerFn → writes to EmailEvents table AND atomically `ADD`-increments denormalised counters on the main table at `PK = STATS#<sequenceId>, SK = COUNTERS` (best-effort; failures logged but never block event writes)
 7. Unsubscribe link → UnsubscribeFn (Lambda Function URL, no auth) → marks `unsubscribed` and stops the subscriber's **non-transactional** executions. It does **not** add the address to the SES suppression list and does **not** cancel in-flight transactional sequences (e.g. onboarding). Marketing opt-out is purely an app-level flag
 8. Tags: app invokes TagsFn (`${STACK_NAME}-tags`) directly via `Lambda.invoke()` with `{ email, action: "add" | "delete" | "merge", tags }`. `add`/`merge` union into the existing set, `delete` subtracts; only the delta touches the `TAG#` inverted index. All tag mutation logic lives in `lib/tags.ts`; `syncTags` (full replace, used by subscribe) is re-exported from `dynamo-client.ts`
-9. Broadcasts: MCP or app invokes BroadcastFn directly via `Lambda.invoke()` → resolves subscribers by tags/attributes → writes broadcast record (`PK = BROADCAST`, `SK = <timestamp>#<broadcastId>`, with `audienceSize` = subscribers resolved at send time, **not** a delivery count) → fans out to SQS → SendEmailFn processes each message. Supports `dryRun: true` to preview audience count without sending. Live engagement counters (`deliveryCount`, `openCount`, `clickCount`, `bounceCount`, `complaintCount`) accumulate on a separate `STATS#<broadcastId>/COUNTERS` item via EngagementHandlerFn and are merged into `get_broadcast` / `list_broadcasts` MCP responses automatically.
+9. Broadcasts: MCP, Studio, or app invokes BroadcastFn directly via `Lambda.invoke()` → resolves subscribers by tags/attributes → writes broadcast record (`PK = BROADCAST`, `SK = <timestamp>#<broadcastId>`, with `audienceSize` = subscribers resolved at send time, **not** a delivery count) → fans out to SQS → SendEmailFn processes each message with an SQS `maxConcurrency` guard (`BROADCAST_MAX_CONCURRENCY`, default `10`) to stay within SES send quotas. Supports `dryRun: true` to preview audience count without sending. **Scheduled broadcasts** create one-time EventBridge Scheduler schedules (using the stack's `BroadcastSchedulerRoleArn` / `SCHEDULER_ROLE_ARN`) that invoke BroadcastFn at a future timestamp and can be listed or cancelled prior to firing. Live engagement counters (`deliveryCount`, `openCount`, `clickCount`, `bounceCount`, `complaintCount`) accumulate on a separate `STATS#<broadcastId>/COUNTERS` item via EngagementHandlerFn and are merged into `get_broadcast` / `list_broadcasts` responses automatically.
 
 ### DynamoDB tables
 
@@ -82,7 +88,7 @@ These tags can be activated as **cost allocation tags** in AWS Billing to track 
 - **config** - Resolves all config from Lambda environment variables
 - **dynamo-client** - All DynamoDB operations (profile CRUD, execution tracking, send log, suppression). Exports `extractAttributes(profile)` to separate custom attributes from system columns
 - **template-renderer** - S3 fetch + LiquidJS render with 10min cache
-- **ses-sender** - SES v2 SendEmail with List-Unsubscribe headers. `templateKey` and `sequenceId` are sent as custom headers (`X-Template-Key`, `X-Sequence-Id`) for engagement tracking, and as SES EmailTags (with `/` replaced by `--` in tag values since SES doesn't allow `/` in tags)
+- **ses-sender** - SES v2 SendEmail with List-Unsubscribe headers and automatic HTML-to-plain-text fallback (`Text` MIME body generated from rendered HTML when not explicitly supplied) for improved deliverability. `templateKey` and `sequenceId` are sent as custom headers (`X-Template-Key`, `X-Sequence-Id`) for engagement tracking, and as SES EmailTags (with `/` replaced by `--` in tag values since SES doesn't allow `/` in tags)
 - **unsubscribe-token** - HMAC-SHA256 token generation/validation (90-day expiry)
 - **display-names** - Optional value→display name mappings loaded from S3
 - **execution-stopper** - Stops all Step Functions executions for a subscriber
@@ -133,7 +139,7 @@ Variant assignment is deterministic — `SHA-256(email + sequenceId)` picks the 
 
 ## Versioning & Change Management
 
-This project uses [Changesets](https://github.com/changesets/changesets) for version management and automated changelog generation. Core packages (shared, handlers, cdk, mcp, create-mailshot) are **linked** - they always version together. All packages are published to npm as public packages.
+This project uses [Changesets](https://github.com/changesets/changesets) for version management and automated changelog generation. Core packages (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`) are **linked** - they always version together. All packages are published to npm as public packages.
 
 ### When to create a changeset
 
@@ -163,7 +169,7 @@ Add rate limit headers to SES sender responses
 
 - List every package that was changed (by its `name` from `package.json`)
 - Bump type per package: `patch` (bug fixes), `minor` (new features, non-breaking), `major` (breaking changes)
-- Linked packages (shared, handlers, cdk, mcp, create-mailshot) will all get the highest bump among them
+- Linked packages (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`) will all get the highest bump among them
 - The `@mailshot/tools` package is ignored by changesets
 
 **Rules for the summary (below the `---`):**

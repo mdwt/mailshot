@@ -62,14 +62,16 @@ Your App → EventBridge → Step Functions → Lambda → SES → Recipient
                                     DynamoDB (state)
 ```
 
-| Service            | What it does                                                                                                    |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| **EventBridge**    | Receives events from your app, routes them to sequences or single sends                                         |
-| **Step Functions** | Orchestrates multi-step sequences: sends, delays, branches, conditions                                          |
-| **Lambda**         | Five functions: send email, check conditions, handle unsubscribes, process bounces, track engagement            |
-| **DynamoDB**       | Two tables: subscriber state (profiles, executions, send log) and engagement events (opens, clicks, deliveries) |
-| **S3**             | Stores rendered HTML templates                                                                                  |
-| **SES**            | Sends the emails, tracks opens and clicks                                                                       |
+| Service                   | What it does                                                                                                    |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **EventBridge**           | Receives events from your app, routes them to sequences or single sends                                         |
+| **EventBridge Scheduler** | Fires one-time scheduled broadcasts at a future timestamp                                                       |
+| **Step Functions**        | Orchestrates multi-step sequences: sends, delays, branches, conditions                                          |
+| **SQS**                   | Buffers broadcast fan-out with a configurable concurrency guard (`BROADCAST_MAX_CONCURRENCY`)                   |
+| **Lambda**                | Serverless handlers: send email (with plain-text fallback), conditions, tags, broadcasts, bounces, engagement   |
+| **DynamoDB**              | Two tables: subscriber state (profiles, executions, send log) and engagement events (opens, clicks, deliveries) |
+| **S3**                    | Stores rendered HTML templates                                                                                  |
+| **SES**                   | Sends the emails (HTML + auto-generated plain-text fallback), tracks opens and clicks                           |
 
 ## Sequences as code
 
@@ -134,9 +136,18 @@ It stores your `.html` in S3 and renders Liquid placeholders (`{{ firstName }}`,
 <a href="{{ unsubscribeUrl }}">Unsubscribe</a>
 ```
 
-The scaffolded project uses React Email by default, but you can swap it out or just drop in `.html` files directly.
+The scaffolded project uses React Email (and `@mailshot/email-components`) by default, or you can design templates visually in Mailshot Studio or drop in `.html` files directly. Every email automatically includes a clean plain-text fallback generated from your HTML for better deliverability.
 
 - **Transactional sequences** — mark a sequence `transactional: true` so onboarding/receipts reach subscribers who opted out of marketing (bounce/complaint suppression still applies).
+- **Scheduled & throttled broadcasts** — send one-off broadcasts immediately or schedule them via EventBridge Scheduler (`SCHEDULER_ROLE_ARN`), with SQS concurrency limiting (`BROADCAST_MAX_CONCURRENCY`) to protect SES send quotas.
+
+## Mailshot Studio
+
+Mailshot includes **Mailshot Studio** (`@mailshot/studio`), a Next.js web dashboard and AI email designer that connects directly to your AWS stack:
+
+- **Local launch**: run `pnpm studio` inside any scaffolded project (uses your `.env` and local AWS credentials)
+- **Cloud deployment**: deploy `@mailshot/studio` to Vercel or any Next.js host for shared team access
+- **AI Email Designer (Ports & Adapters)**: powered by `@mailshot/ai` and `@mailshot/email-components`, supporting **Anthropic**, **AWS Bedrock**, **OpenAI**, **Google Gemini**, and **OpenAI-compatible** endpoints (Ollama, LiteLLM, OpenRouter) via `AI_PROVIDER` and `AI_MODEL`
 
 ## Getting started
 
@@ -145,10 +156,11 @@ This repo is the framework source. To start building email sequences with mailsh
 ```bash
 npx create-mailshot my-project
 cd my-project
-claude
+claude            # Configure, create sequences, and deploy via Claude Code
+pnpm studio       # Launch Mailshot Studio dashboard & AI email designer
 ```
 
-That scaffolds a new project with everything wired up - CDK infrastructure, sequence auto-discovery, and Claude Code skills for the full workflow.
+That scaffolds a new project with everything wired up - CDK infrastructure, sequence auto-discovery, Mailshot Studio, `@mailshot/sdk`, `@mailshot/email-components`, and Claude Code skills for the full workflow.
 
 ## Skills
 
@@ -187,11 +199,18 @@ This repo contains the framework packages published to npm. User projects create
 
 ```
 packages/
-  shared/       Types, constants, DynamoDB key helpers
-  handlers/     Five Lambda functions + shared lib modules
-  cdk/          AWS CDK infrastructure
-  mcp/          MCP server for Claude Code
-  create/       CLI scaffolder (npx create-mailshot)
+  shared/            Types, constants, DynamoDB key helpers
+  handlers/          Lambda functions + shared lib modules
+  cdk/               AWS CDK infrastructure
+  sdk/               Official runtime client, plugin helper, and admin control-plane SDK
+  email-components/  React Email + @json-render/react-email component catalog & presets
+  ai/                Ports & Adapters GenAI layer (Anthropic, Bedrock, OpenAI, Gemini, OpenAI-compatible)
+  mcp/               MCP server for Claude Code
+  skills/            Canonical Claude Code skills package
+  create/            CLI scaffolder (npx create-mailshot)
+apps/
+  studio/            Mailshot Studio — Next.js dashboard & AI email designer (@mailshot/studio)
+  docs/              Documentation site (mailshot.dev)
 ```
 
 ## Resource tagging & cost tracking

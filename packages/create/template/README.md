@@ -34,7 +34,7 @@ Ask Claude Code to create one - just describe your sequence and it generates eve
 
 ## Templates
 
-Templates are HTML files. Use any tool to produce them - React Email, MJML, raw HTML, a drag-and-drop builder. At send time, mailshot renders [LiquidJS](https://liquidjs.com/) variables:
+Templates are HTML files. Use any tool to produce them - React Email, `@mailshot/email-components`, MJML, raw HTML, or the visual AI Email Designer inside Mailshot Studio. At send time, mailshot renders [LiquidJS](https://liquidjs.com/) variables (and auto-generates a clean plain-text fallback when sending):
 
 ```html
 <h1>Hey {{ firstName }},</h1>
@@ -43,6 +43,35 @@ Templates are HTML files. Use any tool to produce them - React Email, MJML, raw 
 ```
 
 Any subscriber attribute from your triggering event is available as a Liquid variable. Full Liquid syntax is supported: conditionals, loops, filters.
+
+## Mailshot Studio
+
+Launch the local web dashboard and AI email designer against your deployed AWS stack:
+
+```bash
+pnpm studio
+```
+
+Mailshot Studio reads `.env` and your local AWS credentials to manage subscribers, tags, sequences, broadcasts (including scheduled sends), engagement analytics, and AI-assisted email design powered by `@mailshot/email-components`.
+
+You can also deploy `@mailshot/studio` to **Vercel** (or any Next.js host) for a hosted team dashboard by configuring your AWS credentials, stack environment variables, and AI provider keys in the project settings.
+
+## SDK (`@mailshot/sdk`)
+
+Use `@mailshot/sdk` from your application backend to emit events, register subscribers, mutate tags, and trigger broadcasts, or use `@mailshot/sdk/plugin` for webhook handlers and `@mailshot/sdk/admin` for full control-plane queries:
+
+```typescript
+import { Mailshot } from "@mailshot/sdk";
+
+const mailshot = new Mailshot({
+  eventBusName: process.env.EVENT_BUS_NAME!,
+  tagsFnName: `${process.env.STACK_NAME}-tags`,
+  broadcastFnName: `${process.env.STACK_NAME}-broadcast`,
+});
+
+await mailshot.subscribe({ email: "user@example.com", firstName: "Ada" });
+await mailshot.emit("trial.expiring", { email: "user@example.com", plan: "pro" });
+```
 
 ## Project structure
 
@@ -62,6 +91,7 @@ build/              Generated artifacts (gitignored)
 | Command                    | What it does                                     |
 | -------------------------- | ------------------------------------------------ |
 | `pnpm build`               | Build all sequences (compile + render templates) |
+| `pnpm studio`              | Launch Mailshot Studio dashboard & AI designer   |
 | `npx cdk synth`            | Synthesize CloudFormation template               |
 | `npx cdk deploy`           | Deploy everything to AWS                         |
 | `pnpm --filter <name> dev` | React Email dev server for a sequence            |

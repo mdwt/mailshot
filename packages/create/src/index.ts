@@ -76,4 +76,5 @@ Next steps:
   /setup-env                # Configure AWS environment
   /create-sequence          # Create your first email sequence
   /deploy                   # Deploy to AWS
+  pnpm studio               # Launch Mailshot Studio dashboard & AI email designer
 `);
