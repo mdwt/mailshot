@@ -1,5 +1,5 @@
 <div align="center">
-  <img width="920" alt="Mailshot — Open-source email infrastructure and AI studio on AWS" src="./assets/github-banner.png" />
+  <img width="920" alt="Mailshot — AI-native email marketing on AWS" src="./assets/github-banner.png" />
 
   <p align="center">
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-f4f4f5?style=flat-square&labelColor=e4e4e7&color=f4f4f5&logoColor=18181b" /></a>
@@ -9,7 +9,7 @@
     <a href="https://mailshot.dev"><img alt="Docs" src="https://img.shields.io/badge/docs-mailshot.dev-18181b?style=flat-square&labelColor=e4e4e7" /></a>
   </p>
 
-  <p><strong>Open-source serverless email platform &amp; AI design studio on AWS.</strong><br />Your AWS account, your data, zero per-subscriber SaaS tax — <a href="https://mailshot.dev">mailshot.dev</a></p>
+  <p><strong>AI-native email marketing on AWS.</strong><br />Design emails with AI, build sequences, and send broadcasts from your coding agent or Mailshot Studio — near-free to run with no contact limits. <a href="https://mailshot.dev">mailshot.dev</a></p>
 </div>
 
 ---

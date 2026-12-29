@@ -8,9 +8,9 @@ import type { ReactNode } from "react";
 
 const baseUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://mailshot.dev";
 
-const siteTitle = "Mailshot — Open-source email infrastructure and AI studio on AWS";
+const siteTitle = "Mailshot — AI-native email marketing on AWS";
 const siteDescription =
-  "Open-source serverless email platform on AWS with an AI email design studio, 56 React Email blocks, visual Step Functions workflows, scheduled broadcasts, and MCP. MIT licensed.";
+  "AI-native email marketing on AWS. Design emails with AI, build Step Functions sequences, and send broadcasts from your coding agent via MCP or Mailshot Studio — near-free to run with no contact limits.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),

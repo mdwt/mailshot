@@ -20,13 +20,13 @@ export default function HomePage() {
 
         <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <div className="text-center">
-            <h1 className="mx-auto max-w-[22ch] text-4xl font-semibold tracking-[-0.03em] text-balance text-zinc-900 sm:text-5xl lg:text-[3.5rem]/[1.06]">
-              Email infrastructure and AI studio for AWS.
+            <h1 className="mx-auto max-w-[20ch] text-4xl font-semibold tracking-[-0.03em] text-balance text-zinc-900 sm:text-5xl lg:text-[3.5rem]/[1.06]">
+              AI-native email marketing on AWS.
             </h1>
 
-            <p className="mx-auto mt-5 max-w-[46ch] text-base/7 text-pretty text-zinc-600 sm:text-lg/8">
-              Generate emails with AI, automate workflows on Step Functions, and own every
-              subscriber in your AWS account.
+            <p className="mx-auto mt-5 max-w-[52ch] text-base/7 text-pretty text-zinc-600 sm:text-lg/8">
+              Design emails with AI, build sequences, and send broadcasts from your coding agent or
+              Mailshot Studio — near-free to run with no contact limits.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
