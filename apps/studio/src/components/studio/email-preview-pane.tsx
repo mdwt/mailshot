@@ -78,7 +78,6 @@ export interface EmailPreviewPaneProps {
 export function EmailPreviewPane({
   activeTemplateKey,
   spec,
-  subject,
   rendered,
   rendering,
   loadingTemplate,
@@ -445,29 +444,13 @@ export function EmailPreviewPane({
                   </Button>
                 </form>
               )}
-            </div>
-          </div>
-
-          {/* Rendered subject bar & subscriber lookup status */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-sunken/50 px-4 py-2 text-xs hairline-b">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 font-medium text-content-tertiary">Subject</span>
-              {loadingTemplate ? (
-                <Skeleton className="h-3.5 w-48" />
-              ) : (
-                <span className="truncate font-medium text-content-primary">
-                  {rendered.renderedSubject || subject || "(No subject)"}
-                </span>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
               {rendered.subscriberFound && subscriberEmail && (
                 <Badge tone="success" leadingIcon={<UserCheck className="size-3" />}>
                   {subscriberEmail}
                 </Badge>
               )}
               {rendered.subscriberWarning && (
-                <span className="text-warning">{rendered.subscriberWarning}</span>
+                <span className="text-xs text-warning">{rendered.subscriberWarning}</span>
               )}
             </div>
           </div>
@@ -482,16 +465,21 @@ export function EmailPreviewPane({
             </div>
           )}
 
-          {/* Sandboxed iframe canvas (with clean skeleton while loading template) */}
-          <div className="flex min-h-0 flex-1 justify-center overflow-auto bg-surface-sunken/70 p-4 sm:p-6">
+          {/* Direct edge-to-edge sandboxed email preview (no nested device boxes) */}
+          <div
+            className={cn(
+              "flex min-h-0 flex-1 overflow-auto",
+              viewport === "mobile" ? "justify-center bg-surface-sunken/40" : "bg-surface-page",
+            )}
+          >
             <div
               className={cn(
-                "flex h-full min-h-[520px] w-full flex-col overflow-hidden rounded-xl bg-surface-raised shadow-raised transition-[max-width] duration-200 ease-out",
-                viewport === "desktop" ? "max-w-[640px]" : "max-w-[375px]",
+                "flex min-h-full w-full flex-col transition-[max-width] duration-200 ease-out",
+                viewport === "mobile" && "max-w-[375px] border-x border-border-subtle",
               )}
             >
               {loadingTemplate ? (
-                <div className="flex flex-1 flex-col gap-5 p-8">
+                <div className="mx-auto flex w-full max-w-[600px] flex-1 flex-col gap-5 p-8">
                   <div className="flex items-center justify-between">
                     <Skeleton className="h-5 w-28" />
                     <Skeleton className="h-4 w-20" />
@@ -510,7 +498,7 @@ export function EmailPreviewPane({
                   title="Live email preview"
                   srcDoc={iframeSrcDoc}
                   sandbox="allow-same-origin"
-                  className="h-full min-h-[520px] w-full flex-1 border-0 bg-surface-page"
+                  className="h-full min-h-[560px] w-full flex-1 border-0 bg-transparent"
                 />
               )}
             </div>
