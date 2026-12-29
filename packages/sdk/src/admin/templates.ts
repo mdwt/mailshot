@@ -210,6 +210,36 @@ export class TemplatesService {
     return { templateKey: base, keysWritten };
   }
 
+  /**
+   * Upload an image or GIF asset to the template bucket under `_media/` for embedding in emails.
+   */
+  async uploadMedia(input: {
+    filename: string;
+    contentType: string;
+    body: Uint8Array;
+  }): Promise<{ key: string; url: string }> {
+    const cleanName = input.filename
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 80);
+    const key = `_media/${Date.now()}-${cleanName || "asset"}`;
+
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.config.templateBucketName,
+        Key: key,
+        Body: input.body,
+        ContentType: input.contentType,
+        CacheControl: "public, max-age=31536000, immutable",
+      }),
+    );
+
+    const url = `https://${this.config.templateBucketName}.s3.${this.config.region}.amazonaws.com/${key}`;
+    return { key, url };
+  }
+
   async previewWithSubscriber(
     templateKey: string,
     email: string,

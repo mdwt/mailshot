@@ -26,12 +26,20 @@ export const updateEmailInputSchema = z.object({
   summary: z.string().describe("Brief one-sentence explanation of what changed in the email"),
 });
 
+export interface AttachedMediaAsset {
+  name: string;
+  url: string;
+  mediaType: string;
+  kind: "image" | "gif";
+}
+
 export interface EmailStudioChatOptions {
   config: AiProviderConfig;
   messages: ModelMessage[];
   currentSpec?: Spec | null;
   currentSubject?: string;
   theme?: Partial<EmailBrandTheme>;
+  attachedMedia?: AttachedMediaAsset[];
   registry?: AiAdapterRegistry;
 }
 
@@ -39,11 +47,22 @@ export function buildEmailStudioSystemPrompt(options: {
   theme?: Partial<EmailBrandTheme>;
   currentSpec?: Spec | null;
   currentSubject?: string;
+  attachedMedia?: AttachedMediaAsset[];
 }): string {
   const catalogPrompt = getEmailCatalogPrompt(options.theme);
   const currentContext = options.currentSpec
     ? `\n\nCurrent email subject: ${JSON.stringify(options.currentSubject ?? "")}\nCurrent email JSON spec:\n\`\`\`json\n${JSON.stringify(options.currentSpec, null, 2)}\n\`\`\``
     : "\n\nNo email spec exists yet — create a complete email from scratch.";
+
+  const mediaContext =
+    options.attachedMedia && options.attachedMedia.length > 0
+      ? `\n\nAttached media from the user (use these exact URLs when embedding images or GIFs into components like HeroImageBanner, ImageWithCaption, HeroSplit, MediaSplit, ImageGallery, BentoGrid, or ProductShowcase; if the user shared a design screenshot as inspiration, recreate its layout using Mailshot components):\n${options.attachedMedia
+          .map(
+            (m, idx) =>
+              `${idx + 1}. [${m.kind.toUpperCase()}] ${m.name} (${m.mediaType}): ${m.url}`,
+          )
+          .join("\n")}`
+      : "";
 
   return [
     "You are Mailshot Studio's email design partner. You help users craft clear, high-converting, accessible emails using the Mailshot React Email component catalog.",
@@ -53,6 +72,7 @@ export function buildEmailStudioSystemPrompt(options: {
     "",
     catalogPrompt,
     currentContext,
+    mediaContext,
   ].join("\n");
 }
 
@@ -69,6 +89,7 @@ export function streamEmailDesignChat(
     theme: options.theme,
     currentSpec: options.currentSpec,
     currentSubject: options.currentSubject,
+    attachedMedia: options.attachedMedia,
   });
 
   const tools: ToolSet = {

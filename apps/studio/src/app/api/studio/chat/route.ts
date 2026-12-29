@@ -1,4 +1,4 @@
-import { convertToModelMessages, type UIMessage } from "ai";
+import { convertToModelMessages, type ModelMessage, type UIMessage } from "ai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { Spec } from "@json-render/core";
@@ -19,17 +19,64 @@ const aiConfigOverrideSchema = z
   })
   .optional();
 
+const attachedMediaSchema = z.object({
+  name: z.string(),
+  url: z.string(),
+  previewUrl: z.string().optional(),
+  mediaType: z.string(),
+  kind: z.enum(["image", "gif"]),
+});
+
 const chatRequestSchema = z.object({
   messages: z.array(z.unknown()),
   currentSpec: z.record(z.unknown()).nullable().optional(),
   currentSubject: z.string().optional(),
   theme: z.record(z.unknown()).optional(),
   aiConfig: aiConfigOverrideSchema,
+  attachedMedia: z.array(attachedMediaSchema).optional(),
 });
 
 function formatMissingConfigMessage(providerLabel: string, missing: string[]): string {
   const vars = missing.join(", ");
   return `${providerLabel} isn't configured yet. Set ${vars} or choose a connected provider in Settings.`;
+}
+
+function attachVisionImagesToLastUserMessage(
+  messages: ModelMessage[],
+  attachedMedia: Array<z.infer<typeof attachedMediaSchema>>,
+): ModelMessage[] {
+  if (attachedMedia.length === 0) return messages;
+  const lastUserIndex = [...messages].reverse().findIndex((m) => m.role === "user");
+  if (lastUserIndex === -1) return messages;
+  const targetIdx = messages.length - 1 - lastUserIndex;
+  const target = messages[targetIdx];
+  if (!target || target.role !== "user") return messages;
+
+  const imageParts = attachedMedia
+    .filter((item) => item.mediaType !== "image/svg+xml")
+    .map((item) => {
+      const source = item.previewUrl || item.url;
+      return {
+        type: "image" as const,
+        image:
+          source.startsWith("http://") || source.startsWith("https://") ? new URL(source) : source,
+        mediaType: item.mediaType,
+      };
+    });
+
+  if (imageParts.length === 0) return messages;
+
+  const existingParts =
+    typeof target.content === "string"
+      ? [{ type: "text" as const, text: target.content }]
+      : [...target.content];
+
+  const updated: ModelMessage = {
+    ...target,
+    content: [...existingParts, ...imageParts],
+  };
+
+  return messages.map((msg, idx) => (idx === targetIdx ? updated : msg));
 }
 
 export async function POST(request: Request) {
@@ -58,7 +105,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { messages, currentSpec, currentSubject, theme, aiConfig } = parsed.data;
+  const { messages, currentSpec, currentSubject, theme, aiConfig, attachedMedia } = parsed.data;
   const config: AiProviderConfig = getAiConfig(aiConfig);
   const registry = createDefaultAiRegistry();
 
@@ -92,7 +139,22 @@ export async function POST(request: Request) {
   }
 
   try {
-    const modelMessages = await convertToModelMessages(messages as Array<Omit<UIMessage, "id">>);
+    const baseModelMessages = await convertToModelMessages(
+      messages as Array<Omit<UIMessage, "id">>,
+    );
+    const modelMessages = attachVisionImagesToLastUserMessage(
+      baseModelMessages,
+      attachedMedia ?? [],
+    );
+
+    const promptMedia = (attachedMedia ?? []).map((item) => ({
+      name: item.name,
+      url: item.url.startsWith("data:")
+        ? "(attached inline image — inspect visually; ask the user for a public URL if hosting externally)"
+        : item.url,
+      mediaType: item.mediaType,
+      kind: item.kind,
+    }));
 
     const result = streamEmailDesignChat({
       config,
@@ -100,6 +162,7 @@ export async function POST(request: Request) {
       currentSpec: (currentSpec ?? null) as Spec | null,
       currentSubject,
       theme: theme as Partial<EmailBrandTheme> | undefined,
+      attachedMedia: promptMedia,
       registry,
     });
 
