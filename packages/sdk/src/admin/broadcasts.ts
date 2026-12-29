@@ -1,0 +1,292 @@
+import { type LambdaClient, InvokeCommand, GetFunctionCommand } from "@aws-sdk/client-lambda";
+import {
+  type DynamoDBClient,
+  QueryCommand,
+  GetItemCommand,
+  BatchGetItemCommand,
+  PutItemCommand,
+  UpdateItemCommand,
+} from "@aws-sdk/client-dynamodb";
+import {
+  type SchedulerClient,
+  CreateScheduleCommand,
+  DeleteScheduleCommand,
+} from "@aws-sdk/client-scheduler";
+import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { BROADCAST_PK, broadcastSK, statsPK, STATS_COUNTERS_SK } from "@mailshot/shared";
+import type {
+  BroadcastInput,
+  BroadcastRecord,
+  BroadcastResult,
+  ScheduleBroadcastInput,
+  SequenceStatsCounters,
+} from "@mailshot/shared";
+import type { MailshotAdminConfig } from "./config.js";
+
+export type BroadcastWithStats = BroadcastRecord & SequenceStatsCounters;
+
+const COUNTER_FIELDS = [
+  "deliveryCount",
+  "openCount",
+  "clickCount",
+  "bounceCount",
+  "complaintCount",
+] as const;
+
+function emptyCounters(): SequenceStatsCounters {
+  return {
+    deliveryCount: 0,
+    openCount: 0,
+    clickCount: 0,
+    bounceCount: 0,
+    complaintCount: 0,
+  };
+}
+
+function pickCounters(item: Record<string, unknown>): SequenceStatsCounters {
+  const out = emptyCounters();
+  for (const field of COUNTER_FIELDS) {
+    const val = item[field];
+    if (typeof val === "number") {
+      out[field] = val;
+    }
+  }
+  return out;
+}
+
+function toScheduleExpression(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) {
+    throw new Error(`Invalid scheduledAt timestamp: ${isoDate}`);
+  }
+  // EventBridge Scheduler at() requires yyyy-mm-ddThh:mm:ss without milliseconds or Z
+  const stripped = d.toISOString().replace(/\.\d{3}Z$/, "");
+  return `at(${stripped})`;
+}
+
+export class BroadcastsService {
+  constructor(
+    private readonly config: MailshotAdminConfig,
+    private readonly dynamo: DynamoDBClient,
+    private readonly lambda: LambdaClient,
+    private readonly scheduler: SchedulerClient,
+  ) {}
+
+  async send(input: BroadcastInput): Promise<BroadcastResult> {
+    const result = await this.lambda.send(
+      new InvokeCommand({
+        FunctionName: this.config.broadcastFnName,
+        Payload: Buffer.from(JSON.stringify(input)),
+      }),
+    );
+
+    const raw = result.Payload ? Buffer.from(result.Payload).toString("utf-8") : "{}";
+    const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+
+    if (result.FunctionError) {
+      throw new Error(
+        `BroadcastFn error: ${typeof body.errorMessage === "string" ? body.errorMessage : result.FunctionError}`,
+      );
+    }
+
+    return body as unknown as BroadcastResult;
+  }
+
+  /**
+   * Schedule a broadcast via AWS EventBridge Scheduler targeting BroadcastFn
+   * and persist a `status: "scheduled"` record in DynamoDB.
+   */
+  async schedule(input: ScheduleBroadcastInput): Promise<{
+    broadcastId: string;
+    scheduleName: string;
+    scheduledAt: string;
+    audienceSize: number;
+  }> {
+    if (!this.config.schedulerRoleArn) {
+      throw new Error(
+        "SCHEDULER_ROLE_ARN is required to schedule broadcasts. Deploy the updated Mailshot CDK stack and set SCHEDULER_ROLE_ARN.",
+      );
+    }
+
+    // Dry-run first to capture expected audience size
+    const dryRun = await this.send({ ...input, dryRun: true });
+
+    let targetArn = this.config.broadcastFnArn;
+    if (!targetArn) {
+      const fnInfo = await this.lambda.send(
+        new GetFunctionCommand({ FunctionName: this.config.broadcastFnName }),
+      );
+      targetArn = fnInfo.Configuration?.FunctionArn;
+    }
+    if (!targetArn) {
+      throw new Error(`Could not resolve ARN for BroadcastFn: ${this.config.broadcastFnName}`);
+    }
+
+    const scheduleName = `ms-${this.config.stackName}-${input.broadcastId}`
+      .replace(/[^a-zA-Z0-9-_.]/g, "-")
+      .slice(0, 64);
+
+    const invokePayload: BroadcastInput = {
+      broadcastId: input.broadcastId,
+      templateKey: input.templateKey,
+      subject: input.subject,
+      sender: input.sender,
+      ...(input.filters ? { filters: input.filters } : {}),
+      scheduleName,
+    };
+
+    await this.scheduler.send(
+      new CreateScheduleCommand({
+        Name: scheduleName,
+        ScheduleExpression: toScheduleExpression(input.scheduledAt),
+        ScheduleExpressionTimezone: "UTC",
+        FlexibleTimeWindow: { Mode: "OFF" },
+        ActionAfterCompletion: "DELETE",
+        Target: {
+          Arn: targetArn,
+          RoleArn: this.config.schedulerRoleArn,
+          Input: JSON.stringify(invokePayload),
+        },
+      }),
+    );
+
+    const scheduledIso = new Date(input.scheduledAt).toISOString();
+    await this.dynamo.send(
+      new PutItemCommand({
+        TableName: this.config.tableName,
+        Item: marshall(
+          {
+            PK: BROADCAST_PK,
+            SK: broadcastSK(scheduledIso, input.broadcastId),
+            broadcastId: input.broadcastId,
+            templateKey: input.templateKey,
+            subject: input.subject,
+            sender: input.sender,
+            filters: input.filters,
+            audienceSize: dryRun.audienceSize,
+            sentAt: scheduledIso,
+            scheduledAt: scheduledIso,
+            scheduleName,
+            status: "scheduled",
+          },
+          { removeUndefinedValues: true },
+        ),
+      }),
+    );
+
+    return {
+      broadcastId: input.broadcastId,
+      scheduleName,
+      scheduledAt: scheduledIso,
+      audienceSize: dryRun.audienceSize,
+    };
+  }
+
+  async cancelScheduled(broadcastId: string): Promise<{ cancelled: true; broadcastId: string }> {
+    const existing = await this.get(broadcastId);
+    if (!existing) {
+      throw new Error(`Broadcast not found: ${broadcastId}`);
+    }
+    if (existing.status !== "scheduled") {
+      throw new Error(
+        `Broadcast ${broadcastId} is not scheduled (status: ${existing.status ?? "sent"})`,
+      );
+    }
+
+    if (existing.scheduleName) {
+      try {
+        await this.scheduler.send(new DeleteScheduleCommand({ Name: existing.scheduleName }));
+      } catch (err) {
+        const name = (err as { name?: string }).name;
+        if (name !== "ResourceNotFoundException") {
+          throw err;
+        }
+      }
+    }
+
+    await this.dynamo.send(
+      new UpdateItemCommand({
+        TableName: this.config.tableName,
+        Key: marshall({ PK: BROADCAST_PK, SK: existing.SK }),
+        UpdateExpression: "SET #status = :cancelled",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: marshall({ ":cancelled": "cancelled" }),
+      }),
+    );
+
+    return { cancelled: true, broadcastId };
+  }
+
+  async get(broadcastId: string): Promise<BroadcastWithStats | null> {
+    const result = await this.dynamo.send(
+      new QueryCommand({
+        TableName: this.config.tableName,
+        KeyConditionExpression: "PK = :pk",
+        FilterExpression: "broadcastId = :bid",
+        ExpressionAttributeValues: marshall({
+          ":pk": BROADCAST_PK,
+          ":bid": broadcastId,
+        }),
+        ScanIndexForward: false,
+        Limit: 100,
+      }),
+    );
+
+    const items = (result.Items ?? []).map((i) => unmarshall(i) as BroadcastRecord);
+    if (items.length === 0) return null;
+    const record = items[0];
+
+    const countersRes = await this.dynamo.send(
+      new GetItemCommand({
+        TableName: this.config.tableName,
+        Key: marshall({ PK: statsPK(broadcastId), SK: STATS_COUNTERS_SK }),
+      }),
+    );
+    const counters = countersRes.Item
+      ? pickCounters(unmarshall(countersRes.Item))
+      : emptyCounters();
+    return { ...record, ...counters };
+  }
+
+  async list(limit: number = 50): Promise<BroadcastWithStats[]> {
+    const result = await this.dynamo.send(
+      new QueryCommand({
+        TableName: this.config.tableName,
+        KeyConditionExpression: "PK = :pk",
+        ExpressionAttributeValues: marshall({ ":pk": BROADCAST_PK }),
+        ScanIndexForward: false,
+        Limit: Math.min(limit, 100),
+      }),
+    );
+
+    const records = (result.Items ?? []).map((i) => unmarshall(i) as BroadcastRecord);
+    if (records.length === 0) return [];
+
+    const broadcastIds = records.map((r) => r.broadcastId).filter(Boolean);
+    const countersMap = new Map<string, SequenceStatsCounters>();
+
+    for (let i = 0; i < broadcastIds.length; i += 100) {
+      const chunk = broadcastIds.slice(i, i + 100);
+      const res = await this.dynamo.send(
+        new BatchGetItemCommand({
+          RequestItems: {
+            [this.config.tableName]: {
+              Keys: chunk.map((id) => marshall({ PK: statsPK(id), SK: STATS_COUNTERS_SK })),
+            },
+          },
+        }),
+      );
+      for (const item of res.Responses?.[this.config.tableName] ?? []) {
+        const u = unmarshall(item);
+        if (typeof u.sequenceId === "string") {
+          countersMap.set(u.sequenceId, pickCounters(u));
+        }
+      }
+    }
+
+    return records.map((r) => ({
+      ...r,
+      ...(countersMap.get(r.broadcastId) ?? emptyCounters()),
+    }));
+  }
+}

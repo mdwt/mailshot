@@ -37,3 +37,21 @@ export const SEQUENCE_INDEX = "SequenceIndex" as const;
 
 export const eventSK = (isoTimestamp: string, eventType: string): string =>
   `${EVT_SK_PREFIX}${isoTimestamp}#${eventType}`;
+
+// ── Brand & settings records (main table) ─────────────────────────────────
+
+export const CONFIG_PK = "CONFIG" as const;
+export const BRAND_THEME_SK = "BRAND_THEME" as const;
+
+// ── Plugin environment variable contract ──────────────────────────────────
+
+export const MAILSHOT_ENV = {
+  STACK_NAME: "MAILSHOT_STACK_NAME",
+  EVENT_BUS_NAME: "MAILSHOT_EVENT_BUS_NAME",
+  TABLE_NAME: "MAILSHOT_TABLE_NAME",
+  EVENTS_TABLE_NAME: "MAILSHOT_EVENTS_TABLE_NAME",
+  TAGS_FN_NAME: "MAILSHOT_TAGS_FN_NAME",
+  BROADCAST_FN_NAME: "MAILSHOT_BROADCAST_FN_NAME",
+  PLUGIN_ID: "MAILSHOT_PLUGIN_ID",
+  PLUGIN_ENV_KEYS: "MAILSHOT_PLUGIN_ENV_KEYS",
+} as const;

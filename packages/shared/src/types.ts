@@ -278,6 +278,8 @@ export interface TagsResult {
 
 // ── Broadcast ──────────────────────────────────────────────────────────────
 
+export type BroadcastStatus = "draft" | "scheduled" | "sending" | "sent" | "cancelled";
+
 export interface BroadcastFilters {
   tags?: string[]; // AND: subscriber must have ALL listed tags
   attributes?: Record<string, unknown>; // equality match on subscriber attributes
@@ -290,6 +292,17 @@ export interface BroadcastInput {
   sender: SenderConfig;
   filters?: BroadcastFilters;
   dryRun?: boolean;
+  scheduleName?: string;
+}
+
+export interface BroadcastResult {
+  broadcastId: string;
+  audienceSize: number;
+  dryRun: boolean;
+}
+
+export interface ScheduleBroadcastInput extends Omit<BroadcastInput, "dryRun"> {
+  scheduledAt: string; // ISO 8601 UTC timestamp
 }
 
 // ── Broadcast record (persisted log) ────────────────────────────────────────
@@ -303,7 +316,43 @@ export interface BroadcastRecord {
   sender: SenderConfig;
   filters?: BroadcastFilters;
   audienceSize: number;
-  sentAt: string; // ISO timestamp
+  sentAt: string; // ISO timestamp (for scheduled broadcasts, holds scheduledAt until sent)
+  status?: BroadcastStatus;
+  scheduledAt?: string;
+  scheduleName?: string;
+}
+
+// ── Engagement & stats counters ────────────────────────────────────────────
+
+export interface SequenceStatsCounters {
+  deliveryCount: number;
+  openCount: number;
+  clickCount: number;
+  bounceCount: number;
+  complaintCount: number;
+  replyCount?: number;
+}
+
+export interface StepFunnelMetric {
+  templateKey: string;
+  subject?: string;
+  deliveries: number;
+  opens: number;
+  clicks: number;
+  bounces: number;
+  complaints: number;
+  openRate: number;
+  clickRate: number;
+}
+
+export interface TimeSeriesPoint {
+  date: string; // YYYY-MM-DD
+  delivery: number;
+  open: number;
+  click: number;
+  bounce: number;
+  complaint: number;
+  reply: number;
 }
 
 // ── Tag item (inverted index) ──────────────────────────────────────────────
@@ -313,6 +362,57 @@ export interface TagItem {
   SK: string; // SUB#<email>
   email: string;
   taggedAt: string;
+}
+
+// ── Email Brand Theme & Template Specs ─────────────────────────────────────
+
+export interface EmailBrandTheme {
+  companyName: string;
+  logoUrl?: string;
+  accentColor: string;
+  accentTextColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  textColor: string;
+  mutedTextColor: string;
+  borderColor: string;
+  fontFamily: string;
+  borderRadius: number;
+  physicalAddress?: string;
+  footerLinks?: Array<{ label: string; href: string }>;
+}
+
+export interface EmailTemplateSpecDocument {
+  version: 1;
+  name: string;
+  subject: string;
+  previewText?: string;
+  spec: Record<string, unknown>;
+  theme?: Partial<EmailBrandTheme>;
+  updatedAt: string;
+}
+
+// ── AI Provider Configuration (Ports & Adapters) ───────────────────────────
+
+export type AiProviderId = "anthropic" | "bedrock" | "openai" | "google" | "openai-compatible";
+
+export interface AiProviderConfig {
+  provider: AiProviderId;
+  model: string;
+  apiKey?: string;
+  baseUrl?: string;
+  awsRegion?: string;
+  awsProfile?: string;
+  awsAccessKeyId?: string;
+  awsSecretAccessKey?: string;
+  awsSessionToken?: string;
+}
+
+// ── Plugin definition ──────────────────────────────────────────────────────
+
+export interface PluginDefinition {
+  id: string;
+  env?: string[];
 }
 
 // ── CDK context config ──────────────────────────────────────────────────────
@@ -329,4 +429,5 @@ export interface MailshotConfig {
   snsTopicName: string;
   unsubscribeSecret: string;
   dataTtlDays?: number;
+  broadcastMaxConcurrency?: number;
 }
