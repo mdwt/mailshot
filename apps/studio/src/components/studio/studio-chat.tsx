@@ -23,10 +23,11 @@ import {
   ChevronDown,
   Copy,
   ImagePlus,
+  Link2,
   Loader2,
   Mic,
   MicOff,
-  Search,
+  Plus,
   Settings,
   Square,
   SquarePen,
@@ -78,52 +79,6 @@ const PROMPT_STARTERS = [
     prompt: "Write a warm founder letter with a pull quote, short checklist, and signature",
   },
 ] as const;
-
-interface CuratedGif {
-  id: string;
-  label: string;
-  tags: string;
-  url: string;
-}
-
-const CURATED_GIFS: CuratedGif[] = [
-  {
-    id: "confetti",
-    label: "Celebration",
-    tags: "celebrate confetti party launch congrats welcome",
-    url: "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExaXJqY3U0Y3A4dG5zZzZ5cnBqN2x1dXJzZGFvZWNyMHFzOGh2bWZ2eiZlcD12MV9naWZzX3NlYXJjaCZjdD1n/26tOZ42Mg6pbTUPHW/giphy.gif",
-  },
-  {
-    id: "rocket",
-    label: "Rocket launch",
-    tags: "launch rocket ship release product announce",
-    url: "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExZnN6OHV2cXVvOHR0c2Z1YWV6ZGNrN2JxdXJ2eWZ4dHF6M3Z0NHB3eSZlcD12MV9naWZzX3NlYXJjaCZjdD1n/mi6DsSSNKDbUY/giphy.gif",
-  },
-  {
-    id: "thumbs-up",
-    label: "Thumbs up",
-    tags: "approve great nice yes thumbs up success",
-    url: "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExM2Z4Z3F1dTFqZW1rM3o3NXV5cHRiNnJ3eGJ1dGx6M2J5a2N2emN4ZCZlcD12MV9naWZzX3NlYXJjaCZjdD1n/111ebonMs90YLu/giphy.gif",
-  },
-  {
-    id: "welcome-wave",
-    label: "Friendly wave",
-    tags: "hello hi wave welcome onboarding intro",
-    url: "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExN2x0aTJ0bTNqNHZ6dXN2d2s4cjV5b3l1bm9jOXBqNXl6cnZ1NnR4ZCZlcD12MV9naWZzX3NlYXJjaCZjdD1n/xT9IgG50Fb7Mi0prBC/giphy.gif",
-  },
-  {
-    id: "applause",
-    label: "Applause",
-    tags: "clap bravo thanks appreciation milestone",
-    url: "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExb3I0ZDBrZ3B5bmh5b3B2ZXR5Z3l6OTF4d2E1dHh0d2Q2OG56OXg4aCZlcD12MV9naWZzX3NlYXJjaCZjdD1n/l3q2XhfQ8oCkm1Ts4/giphy.gif",
-  },
-  {
-    id: "typing",
-    label: "Shipping fast",
-    tags: "code work build shipping productivity update",
-    url: "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExM211NHh5Z3Z6eHhqZ2R3Z2t1NnU3cGVkNWV4eG5qN3J2bTZzNmR2byZlcD12MV9naWZzX3NlYXJjaCZjdD1n/13HgwGsXF0aiGY/giphy.gif",
-  },
-];
 
 export interface ComposerAttachment {
   id: string;
@@ -429,22 +384,14 @@ function StudioComposerBar({
   const aui = useAui();
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = React.useState(false);
-  const [gifOpen, setGifOpen] = React.useState(false);
-  const [gifQuery, setGifQuery] = React.useState("");
-  const [gifUrlInput, setGifUrlInput] = React.useState("");
+  const [addMenuOpen, setAddMenuOpen] = React.useState(false);
+  const [showUrlInput, setShowUrlInput] = React.useState(false);
+  const [mediaUrlInput, setMediaUrlInput] = React.useState("");
   const [isListening, setIsListening] = React.useState(false);
   const recognitionRef = React.useRef<SpeechRecognitionLike | null>(null);
   const baseTextBeforeVoiceRef = React.useRef("");
 
   const isUploading = attachments.some((a) => a.uploading);
-
-  const filteredGifs = React.useMemo(() => {
-    const q = gifQuery.trim().toLowerCase();
-    if (!q) return CURATED_GIFS;
-    return CURATED_GIFS.filter(
-      (g) => g.label.toLowerCase().includes(q) || g.tags.toLowerCase().includes(q),
-    );
-  }, [gifQuery]);
 
   React.useEffect(() => {
     return () => {
@@ -541,17 +488,18 @@ function StudioComposerBar({
     }
   };
 
-  const handleSubmitGifUrl = (event: React.FormEvent) => {
+  const handleSubmitMediaUrl = (event: React.FormEvent) => {
     event.preventDefault();
-    const trimmed = gifUrlInput.trim();
+    const trimmed = mediaUrlInput.trim();
     if (!trimmed) return;
     if (!/^https?:\/\//i.test(trimmed)) {
-      toast.error("Enter a valid image or GIF URL starting with https://");
+      toast.error("Enter a valid image or media URL starting with https://");
       return;
     }
     onAddGifUrl(trimmed);
-    setGifUrlInput("");
-    setGifOpen(false);
+    setMediaUrlInput("");
+    setShowUrlInput(false);
+    setAddMenuOpen(false);
   };
 
   return (
@@ -659,102 +607,84 @@ function StudioComposerBar({
         {/* Bottom action toolbar inside composer */}
         <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
           <div className="flex min-w-0 items-center gap-0.5">
-            {/* Upload Image / GIF */}
-            <Tooltip content="Upload image or GIF" side="top">
-              <button
-                type="button"
-                aria-label="Upload image or GIF"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-              >
-                <ImagePlus className="size-4 shrink-0" aria-hidden="true" />
-              </button>
-            </Tooltip>
-
-            {/* GIF Picker Popover */}
-            <Popover open={gifOpen} onOpenChange={setGifOpen}>
-              <Tooltip content="Add GIF" side="top">
+            {/* Single + Add button (Upload image/GIF or paste media URL) */}
+            <Popover
+              open={addMenuOpen}
+              onOpenChange={(open) => {
+                setAddMenuOpen(open);
+                if (!open) setShowUrlInput(false);
+              }}
+            >
+              <Tooltip content="Add image or media" side="top">
                 <PopoverTrigger asChild>
                   <button
                     type="button"
-                    aria-label="Add GIF"
+                    aria-label="Add media"
                     className={cn(
-                      "inline-flex h-8 cursor-pointer items-center justify-center rounded-lg px-2 text-[11px] font-semibold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-                      gifOpen
+                      "inline-flex size-8 cursor-pointer items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                      addMenuOpen
                         ? "bg-surface-hover text-content-primary"
                         : "text-content-secondary hover:bg-surface-hover hover:text-content-primary",
                     )}
                   >
-                    GIF
+                    <Plus className="size-4 shrink-0" aria-hidden="true" />
                   </button>
                 </PopoverTrigger>
               </Tooltip>
-              <PopoverContent side="top" align="start" sideOffset={8} className="w-80 p-3">
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-content-primary">Add GIF</p>
+              <PopoverContent side="top" align="start" sideOffset={8} className="w-64 p-1.5">
+                {showUrlInput ? (
+                  <form onSubmit={handleSubmitMediaUrl} className="flex flex-col gap-2 p-1.5">
+                    <p className="text-xs font-medium text-content-primary">Add media from URL</p>
+                    <Input
+                      autoFocus
+                      value={mediaUrlInput}
+                      onChange={(e) => setMediaUrlInput(e.target.value)}
+                      placeholder="https://example.com/image.png"
+                      aria-label="Media URL"
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setShowUrlInput(false)}
+                      >
+                        Back
+                      </Button>
+                      <Button type="submit" size="sm" variant="primary">
+                        Attach
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex flex-col gap-0.5">
                     <button
                       type="button"
                       onClick={() => {
-                        setGifOpen(false);
+                        setAddMenuOpen(false);
                         fileInputRef.current?.click();
                       }}
-                      className="cursor-pointer text-xs font-medium text-accent hover:underline"
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-content-primary transition-colors hover:bg-surface-hover"
                     >
-                      Upload .gif
+                      <ImagePlus
+                        className="size-3.5 shrink-0 text-content-secondary"
+                        aria-hidden="true"
+                      />
+                      <span>Upload image or GIF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowUrlInput(true)}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-content-primary transition-colors hover:bg-surface-hover"
+                    >
+                      <Link2
+                        className="size-3.5 shrink-0 text-content-secondary"
+                        aria-hidden="true"
+                      />
+                      <span>Add media from URL</span>
                     </button>
                   </div>
-
-                  <Input
-                    variant="search"
-                    value={gifQuery}
-                    onChange={(e) => setGifQuery(e.target.value)}
-                    placeholder="Filter GIFs…"
-                    aria-label="Filter GIFs"
-                    leadingIcon={<Search className="size-3.5" />}
-                  />
-
-                  <div className="grid max-h-44 grid-cols-3 gap-1.5 overflow-y-auto">
-                    {filteredGifs.map((gif) => (
-                      <button
-                        key={gif.id}
-                        type="button"
-                        onClick={() => {
-                          onAddGifUrl(gif.url, `${gif.label}.gif`);
-                          setGifOpen(false);
-                        }}
-                        className="group relative aspect-square cursor-pointer overflow-hidden rounded-lg bg-surface-sunken focus-visible:outline-2 focus-visible:outline-accent"
-                      >
-                        <img
-                          src={gif.url}
-                          alt={gif.label}
-                          loading="lazy"
-                          className="size-full object-cover transition-transform duration-150 group-hover:scale-105"
-                        />
-                        <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-1.5 py-1 text-left text-[10px] font-medium text-white">
-                          {gif.label}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-
-                  <form
-                    onSubmit={handleSubmitGifUrl}
-                    className="flex items-center gap-1.5 pt-1 hairline-t"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <Input
-                        value={gifUrlInput}
-                        onChange={(e) => setGifUrlInput(e.target.value)}
-                        placeholder="Paste GIF or image URL…"
-                        aria-label="Paste GIF or image URL"
-                      />
-                    </div>
-                    <Button type="submit" size="sm" variant="primary">
-                      Add
-                    </Button>
-                  </form>
-                </div>
+                )}
               </PopoverContent>
             </Popover>
 
