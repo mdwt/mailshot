@@ -2,15 +2,27 @@ import { defineRegistry, renderToHtml, renderToPlainText } from "@json-render/re
 import type { Spec } from "@json-render/core";
 import type { EmailBrandTheme } from "@mailshot/shared";
 import { mailshotCustomCatalog, mailshotEmailCatalog } from "./catalog.js";
-import { createStandardComponents } from "./components/standard.js";
-import { createMarketingComponents } from "./components/marketing.js";
+import { createHeaderComponents } from "./components/headers.js";
+import { createHeroComponents } from "./components/heroes.js";
+import { createEditorialComponents } from "./components/editorial.js";
+import { createMediaComponents } from "./components/media.js";
+import { createNewsletterComponents } from "./components/newsletter.js";
+import { createConversionComponents } from "./components/conversion.js";
+import { createFooterComponents } from "./components/footers.js";
+import { createLayoutComponents } from "./components/layout.js";
 import { resolveEmailTheme } from "./theme.js";
 
 export function createEmailRegistry(themeOverrides?: Partial<EmailBrandTheme>) {
   const theme = resolveEmailTheme(themeOverrides);
   const components = {
-    ...createStandardComponents(theme),
-    ...createMarketingComponents(theme),
+    ...createHeaderComponents(theme),
+    ...createHeroComponents(theme),
+    ...createEditorialComponents(theme),
+    ...createMediaComponents(theme),
+    ...createNewsletterComponents(theme),
+    ...createConversionComponents(theme),
+    ...createFooterComponents(theme),
+    ...createLayoutComponents(theme),
   };
   return defineRegistry(mailshotCustomCatalog, {
     components: components as unknown as Parameters<
@@ -63,12 +75,12 @@ export function getEmailCatalogPrompt(themeOverrides?: Partial<EmailBrandTheme>)
   const theme = resolveEmailTheme(themeOverrides);
   return mailshotEmailCatalog.prompt({
     customRules: [
-      "Always root the spec in Html -> Head + Body -> Container (maxWidth: 600px, centered, crisp padding).",
+      "Always root the spec in Html -> Head + Preview + Body -> Container (maxWidth: 600px, centered, clean padding).",
       `Use the brand theme defaults: companyName="${theme.companyName}", backgroundColor="${theme.backgroundColor}", surfaceColor="${theme.surfaceColor}", accentColor="${theme.accentColor}", textColor="${theme.textColor}".`,
-      "Prefer high-level Mailshot components (BrandHeader, Hero, FeatureGrid, StatsStrip, OfferCard, Callout, KeyValueList, CodeBox, Testimonial, ProductShowcase, AuthorSignoff, CtaButton, EmailFooter) over raw unstyled markup.",
+      "Choose high-level Mailshot components across Headers (BrandHeader, HeaderWithNav, HeaderWithBadge, HeaderMinimal, AnnouncementBar), Heroes (HeroSection, HeroBackground, HeroSplit, HeroImageBanner, NewsletterMasthead, HeroMinimal), Editorial (EditorialParagraph, TwoColumnText, CalloutBox, PullQuote, Checklist, SignatureBlock), Media (VideoEmbed, ImageWithCaption, ImageGallery, BentoGrid, MediaSplit, ProductShowcase), Newsletter (ArticleCard, ArticleList, FeatureGrid, StatsRow, TimelineSteps, ChangelogEntry), Conversion (CtaBanner, ButtonGroup, TestimonialCard, PricingCard, OfferCard, CodeOtpBox, ReceiptSummary, FeedbackPoll, EventInviteCard), Layout (SectionWrapper, DividerBlock, SpacerBlock), and Footers (ComplianceFooter, FooterMultiColumn, FooterSocial, FooterMinimal, FooterNewsletter).",
       "Preserve Mailshot LiquidJS placeholders verbatim where personalization fits: {{ firstName }}, {{ email }}, {{ unsubscribeUrl }}, {{ currentYear }}.",
-      "Every marketing email MUST end with an EmailFooter containing {{ unsubscribeUrl }}.",
-      "Never use emojis as icons or generic buzzwords. Write crisp, clear, human email copy.",
+      "Every marketing or newsletter email MUST end with a compliance footer (ComplianceFooter, FooterMultiColumn, FooterSocial, FooterMinimal, or FooterNewsletter) containing {{ unsubscribeUrl }}.",
+      "Never use emojis as icons, middle-dot separators, or generic buzzwords. Write crisp, clear, human email copy.",
     ],
   });
 }

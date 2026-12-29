@@ -2,7 +2,7 @@ import type { EmailBrandTheme } from "@mailshot/shared";
 
 export const DEFAULT_EMAIL_THEME: EmailBrandTheme = {
   companyName: "Mailshot",
-  accentColor: "#d95d16",
+  accentColor: "#18181b",
   accentTextColor: "#ffffff",
   backgroundColor: "#f5f5f4",
   surfaceColor: "#ffffff",
