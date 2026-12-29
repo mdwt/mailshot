@@ -74,6 +74,7 @@ function buildAnalyticsCsv(data: AnalyticsResponse): string {
       "click_rate_pct",
       "bounces",
       "complaints",
+      "unsubscribes",
     ].join(","),
   );
 
@@ -89,6 +90,7 @@ function buildAnalyticsCsv(data: AnalyticsResponse): string {
         (row.clickRate * 100).toFixed(2),
         row.bounces,
         row.complaints,
+        row.unsubscribes ?? 0,
       ]
         .map(escapeCsvCell)
         .join(","),
@@ -98,7 +100,16 @@ function buildAnalyticsCsv(data: AnalyticsResponse): string {
   lines.push("");
   lines.push("# Daily engagement time series");
   lines.push(
-    ["date", "delivered", "opens", "clicks", "bounces", "complaints", "replies"].join(","),
+    [
+      "date",
+      "delivered",
+      "opens",
+      "clicks",
+      "bounces",
+      "complaints",
+      "replies",
+      "unsubscribes",
+    ].join(","),
   );
 
   for (const point of data.timeSeries) {
@@ -111,6 +122,7 @@ function buildAnalyticsCsv(data: AnalyticsResponse): string {
         point.bounce,
         point.complaint,
         point.reply,
+        point.unsubscribe ?? 0,
       ]
         .map(escapeCsvCell)
         .join(","),
@@ -132,8 +144,8 @@ function AnalyticsSkeleton() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 pb-6 hairline-b sm:grid-cols-2 lg:grid-cols-5">
-        {Array.from({ length: 5 }).map((_, i) => (
+      <div className="grid grid-cols-1 gap-4 pb-6 hairline-b sm:grid-cols-2 lg:grid-cols-6">
+        {Array.from({ length: 6 }).map((_, i) => (
           <div key={i} className="flex flex-col gap-2">
             <Skeleton className="h-4 w-24" />
             <Skeleton className="h-8 w-20" />
@@ -478,6 +490,23 @@ export function AnalyticsClient() {
           </span>
         ),
       },
+      {
+        id: "unsubscribes",
+        accessorFn: (row) => row.unsubscribes ?? 0,
+        header: "Unsubs",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => {
+          const count = row.original.unsubscribes ?? 0;
+          return (
+            <span
+              className={cn("tabular-nums", count > 0 ? "text-warning" : "text-content-tertiary")}
+            >
+              {formatNumber(count)}
+            </span>
+          );
+        },
+      },
     ],
     [],
   );
@@ -591,6 +620,8 @@ export function AnalyticsClient() {
   const stats = analytics.stats;
   const bounceRate = stats?.bounceRate ?? 0;
   const complaintRate = stats?.complaintRate ?? 0;
+  const unsubscribeRate = stats?.unsubscribeRate ?? 0;
+  const unsubscribesCount = stats?.unsubscribes ?? stats?.counts.unsubscribe ?? 0;
 
   const kpiItems: StatStripItem[] = [
     {
@@ -652,6 +683,23 @@ export function AnalyticsClient() {
             : complaintRate >= 0.0005
               ? "warning"
               : "success",
+    },
+    {
+      label: "Unsubscribe rate",
+      value:
+        analytics.configured && stats
+          ? formatPercent(unsubscribeRate, { isRatio: true, decimals: 2 })
+          : "—",
+      detail:
+        analytics.configured && stats
+          ? `${formatNumber(unsubscribesCount, true)} unsubscribes`
+          : undefined,
+      tone:
+        !analytics.configured || !stats
+          ? "default"
+          : unsubscribeRate >= 0.02
+            ? "warning"
+            : "default",
     },
   ];
 
@@ -794,13 +842,14 @@ export function AnalyticsClient() {
             </div>
           )}
 
-          {/* 5-item StatStrip adapting smoothly to 5 horizontal columns at @2xl */}
+          {/* 6-item StatStrip adapting smoothly to 6 horizontal columns at @2xl */}
           <StatStrip
             items={kpiItems}
             className={[
               "@sm:[&>dl>div:nth-child(3)]:pb-4! @sm:[&>dl>div:nth-child(4)]:pb-4!",
-              "@2xl:[&>dl]:grid-cols-5!",
-              "@2xl:[&>dl>div]:border-t-0! @2xl:[&>dl>div]:py-0! @2xl:[&>dl>div]:px-6!",
+              "@sm:[&>dl>div:nth-child(5)]:pb-0! @sm:[&>dl>div:nth-child(6)]:pb-0!",
+              "@2xl:[&>dl]:grid-cols-6!",
+              "@2xl:[&>dl>div]:border-t-0! @2xl:[&>dl>div]:py-0! @2xl:[&>dl>div]:px-5!",
               "@2xl:[&>dl>div:first-child]:pl-0! @2xl:[&>dl>div:first-child]:border-l-0!",
               "@2xl:[&>dl>div:last-child]:pr-0!",
               "@2xl:[&>dl>div:not(:first-child)]:border-l! @2xl:[&>dl>div:not(:first-child)]:border-border-subtle!",
@@ -820,7 +869,7 @@ export function AnalyticsClient() {
                   Template funnel and A/B comparison
                 </h2>
                 <InfoTooltip
-                  content="Per-template delivery, open, click, and bounce breakdown. Leading A/B variants are highlighted automatically."
+                  content="Per-template delivery, open, click, bounce, and unsubscribe breakdown across all sequences, broadcasts, and one-off sends. Leading A/B variants are highlighted automatically."
                   label="About template funnel"
                 />
               </div>

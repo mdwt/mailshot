@@ -1,5 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server";
-import type { DeliveryStatsSummary, LinkClickStat } from "@mailshot/sdk/admin";
+import type {
+  DeliveryStatsSummary,
+  LinkClickStat,
+  TemplateFunnelWithSource,
+} from "@mailshot/sdk/admin";
 import type { EmailEventType, StepFunnelMetric, TimeSeriesPoint } from "@mailshot/shared";
 import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
@@ -24,6 +28,7 @@ const FUNNEL_SORT_FIELDS = new Set<FunnelSortField>([
   "clicks",
   "clickRate",
   "bounces",
+  "unsubscribes",
 ]);
 
 const LINKS_SORT_FIELDS = new Set<LinksSortField>(["url", "clicks", "uniqueSubscribers"]);
@@ -84,6 +89,7 @@ function fillTimeSeriesWindow(
         bounce: 0,
         complaint: 0,
         reply: 0,
+        unsubscribe: 0,
       },
     );
   }
@@ -103,6 +109,7 @@ function computeStatsFromTimeSeries(
     bounce: 0,
     complaint: 0,
     reply: 0,
+    unsubscribe: 0,
   };
 
   for (const point of points) {
@@ -112,76 +119,31 @@ function computeStatsFromTimeSeries(
     counts.bounce += point.bounce;
     counts.complaint += point.complaint;
     counts.reply += point.reply;
+    counts.unsubscribe += point.unsubscribe ?? 0;
   }
 
   const delivered = counts.delivery;
   const totalSentApprox = delivered + counts.bounce;
   const total =
-    counts.delivery + counts.open + counts.click + counts.bounce + counts.complaint + counts.reply;
+    counts.delivery +
+    counts.open +
+    counts.click +
+    counts.bounce +
+    counts.complaint +
+    counts.reply +
+    counts.unsubscribe;
 
   return {
     period: { startDate, endDate },
     counts,
     total,
+    unsubscribes: counts.unsubscribe,
     openRate: delivered > 0 ? counts.open / delivered : 0,
     clickRate: delivered > 0 ? counts.click / delivered : 0,
     bounceRate: totalSentApprox > 0 ? counts.bounce / totalSentApprox : 0,
     complaintRate: delivered > 0 ? counts.complaint / delivered : 0,
+    unsubscribeRate: delivered > 0 ? counts.unsubscribe / delivered : 0,
   };
-}
-
-function mergeFunnelRows(
-  batches: Array<{ sourceId: string; rows: StepFunnelMetric[] }>,
-): AnalyticsFunnelRow[] {
-  const byKey = new Map<
-    string,
-    {
-      sourceId: string;
-      subject?: string;
-      deliveries: number;
-      opens: number;
-      clicks: number;
-      bounces: number;
-      complaints: number;
-    }
-  >();
-
-  for (const { sourceId, rows } of batches) {
-    for (const row of rows) {
-      const existing = byKey.get(row.templateKey);
-      if (!existing) {
-        byKey.set(row.templateKey, {
-          sourceId,
-          subject: row.subject,
-          deliveries: row.deliveries,
-          opens: row.opens,
-          clicks: row.clicks,
-          bounces: row.bounces,
-          complaints: row.complaints,
-        });
-      } else {
-        if (!existing.subject && row.subject) existing.subject = row.subject;
-        existing.deliveries += row.deliveries;
-        existing.opens += row.opens;
-        existing.clicks += row.clicks;
-        existing.bounces += row.bounces;
-        existing.complaints += row.complaints;
-      }
-    }
-  }
-
-  return [...byKey.entries()].map(([templateKey, m]) => ({
-    templateKey,
-    sourceId: m.sourceId,
-    subject: m.subject,
-    deliveries: m.deliveries,
-    opens: m.opens,
-    clicks: m.clicks,
-    bounces: m.bounces,
-    complaints: m.complaints,
-    openRate: m.deliveries > 0 ? m.opens / m.deliveries : 0,
-    clickRate: m.deliveries > 0 ? m.clicks / m.deliveries : 0,
-  }));
 }
 
 /**
@@ -285,7 +247,9 @@ function filterSortAndSliceFunnel(
     const cmp =
       options.sortBy === "templateKey"
         ? a.templateKey.localeCompare(b.templateKey, undefined, { sensitivity: "base" })
-        : a[options.sortBy] - b[options.sortBy];
+        : options.sortBy === "unsubscribes"
+          ? (a.unsubscribes ?? 0) - (b.unsubscribes ?? 0)
+          : a[options.sortBy] - b[options.sortBy];
     return cmp !== 0
       ? cmp * dir
       : a.templateKey.localeCompare(b.templateKey, undefined, { sensitivity: "base" });
@@ -365,32 +329,26 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(payload);
     }
 
-    const [
-      sequencesRes,
-      broadcastsRes,
-      accountStatsRes,
-      timeSeriesRes,
-      topLinksRes,
-      scopedFunnelRes,
-    ] = await Promise.allSettled([
-      admin.sequences.list(),
-      admin.broadcasts.list(20),
-      admin.engagement.getDeliveryStats(startDate, endDate),
-      admin.engagement.getTimeSeries({
-        sequenceId: sequenceId ?? undefined,
-        startDate,
-        endDate,
-      }),
-      admin.engagement.getTopLinks({
-        sequenceId: sequenceId ?? undefined,
-        startDate,
-        endDate,
-        limit: 200,
-      }),
-      sequenceId
-        ? admin.engagement.getSequenceFunnel(sequenceId, { startDate, endDate })
-        : Promise.resolve<StepFunnelMetric[]>([]),
-    ]);
+    const [sequencesRes, broadcastsRes, accountStatsRes, timeSeriesRes, topLinksRes, funnelRes] =
+      await Promise.allSettled([
+        admin.sequences.list(),
+        admin.broadcasts.list(50),
+        admin.engagement.getDeliveryStats(startDate, endDate),
+        admin.engagement.getTimeSeries({
+          sequenceId: sequenceId ?? undefined,
+          startDate,
+          endDate,
+        }),
+        admin.engagement.getTopLinks({
+          sequenceId: sequenceId ?? undefined,
+          startDate,
+          endDate,
+          limit: 200,
+        }),
+        sequenceId
+          ? admin.engagement.getSequenceFunnel(sequenceId, { startDate, endDate })
+          : admin.engagement.getAllTemplatesFunnel({ startDate, endDate }),
+      ]);
 
     const partialErrors: AnalyticsPartialError[] = [];
 
@@ -417,46 +375,24 @@ export async function GET(request: NextRequest) {
     let rawFunnel: AnalyticsFunnelRow[] = [];
 
     if (sequenceId) {
-      const rows = unwrap(scopedFunnelRes, "Sequence funnel", "load template funnel metrics", []);
+      const rows = unwrap(
+        funnelRes as PromiseSettledResult<StepFunnelMetric[]>,
+        "Sequence funnel",
+        "load template funnel metrics",
+        [],
+      );
       rawFunnel = rows.map((row) => ({ ...row, sourceId: sequenceId }));
     } else {
-      const candidateSources = [
-        ...sequences.map((seq) => ({
-          id: seq.sequenceId,
-          volume: seq.counters.deliveryCount + seq.activeExecutionCount,
-        })),
-        ...broadcasts.map((b) => ({
-          id: b.broadcastId,
-          volume: b.deliveryCount + b.audienceSize,
-        })),
-      ]
-        .sort((a, b) => b.volume - a.volume)
-        .slice(0, 8);
-
-      if (candidateSources.length > 0) {
-        const funnelResults = await Promise.allSettled(
-          candidateSources.map(async (src) => ({
-            sourceId: src.id,
-            rows: await admin.engagement.getSequenceFunnel(src.id, {
-              startDate,
-              endDate,
-            }),
-          })),
-        );
-
-        const fulfilledBatches: Array<{
-          sourceId: string;
-          rows: StepFunnelMetric[];
-        }> = [];
-
-        for (const res of funnelResults) {
-          if (res.status === "fulfilled") {
-            fulfilledBatches.push(res.value);
-          }
-        }
-
-        rawFunnel = mergeFunnelRows(fulfilledBatches);
-      }
+      const rows = unwrap(
+        funnelRes as PromiseSettledResult<TemplateFunnelWithSource[]>,
+        "Template funnel",
+        "load template funnel metrics",
+        [],
+      );
+      rawFunnel = rows.map(({ sequenceId: rowSourceId, ...rest }) => ({
+        ...rest,
+        ...(rowSourceId ? { sourceId: rowSourceId } : {}),
+      }));
     }
 
     const annotatedFunnel = annotateAbVariants(rawFunnel);

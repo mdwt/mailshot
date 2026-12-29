@@ -3,7 +3,9 @@ export const EXEC_SK_PREFIX = "EXEC#" as const;
 export const SENT_SK_PREFIX = "SENT#" as const;
 export const SUPPRESSION_SK = "SUPPRESSION" as const;
 
-export const subscriberPK = (email: string): string => `SUB#${email}`;
+export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
+
+export const subscriberPK = (email: string): string => `SUB#${normalizeEmail(email)}`;
 // EXEC#<sequenceId> — used two ways:
 //   - SK on subscriber-side rows (PK = SUB#<email>)
 //   - PK on inverted sequence-side rows (SK = SUB#<email>) — see SequenceExecutionItem
@@ -35,8 +37,10 @@ export const EVT_SK_PREFIX = "EVT#" as const;
 export const TEMPLATE_INDEX = "TemplateIndex" as const;
 export const SEQUENCE_INDEX = "SequenceIndex" as const;
 
-export const eventSK = (isoTimestamp: string, eventType: string): string =>
-  `${EVT_SK_PREFIX}${isoTimestamp}#${eventType}`;
+export const eventSK = (isoTimestamp: string, eventType: string, uniqueSuffix?: string): string =>
+  uniqueSuffix
+    ? `${EVT_SK_PREFIX}${isoTimestamp}#${eventType}#${uniqueSuffix}`
+    : `${EVT_SK_PREFIX}${isoTimestamp}#${eventType}`;
 
 // ── Brand & settings records (main table) ─────────────────────────────────
 

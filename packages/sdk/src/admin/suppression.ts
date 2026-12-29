@@ -8,7 +8,7 @@ import {
 } from "@aws-sdk/client-dynamodb";
 import { type SESv2Client, DeleteSuppressedDestinationCommand } from "@aws-sdk/client-sesv2";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { subscriberPK, PROFILE_SK, SUPPRESSION_SK } from "@mailshot/shared";
+import { normalizeEmail, subscriberPK, PROFILE_SK, SUPPRESSION_SK } from "@mailshot/shared";
 import type { SuppressionRecord } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
 import { type PageResult, clampLimit, decodeCursor, encodeCursor } from "./pagination.js";
@@ -35,16 +35,30 @@ export class SuppressionService {
   ) {}
 
   async list(limit: number = 50): Promise<SuppressionRecord[]> {
-    const result = await this.dynamo.send(
-      new ScanCommand({
-        TableName: this.config.tableName,
-        FilterExpression: "SK = :sk",
-        ExpressionAttributeValues: marshall({ ":sk": SUPPRESSION_SK }),
-        Limit: Math.min(limit, 100) * 10,
-      }),
-    );
+    const records: SuppressionRecord[] = [];
+    let lastKey: Record<string, AttributeValue> | undefined;
 
-    return (result.Items ?? []).map((i) => unmarshall(i) as SuppressionRecord).slice(0, limit);
+    do {
+      const result = await this.dynamo.send(
+        new ScanCommand({
+          TableName: this.config.tableName,
+          FilterExpression: "SK = :sk",
+          ExpressionAttributeValues: marshall({ ":sk": SUPPRESSION_SK }),
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      for (const item of result.Items ?? []) {
+        records.push(unmarshall(item) as SuppressionRecord);
+        if (records.length >= limit) {
+          return records;
+        }
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+
+    return records;
   }
 
   async listPage(options?: {
@@ -73,29 +87,23 @@ export class SuppressionService {
       }
     }
 
-    const MAX_SCAN_PAGES = 15;
-    const MAX_SCANNED_ITEMS = 1500;
-    const SCAN_BATCH_SIZE = 100;
+    const MAX_SCAN_PAGES = 50;
 
     let lastKey: Record<string, AttributeValue> | undefined = decodeCursor(options?.cursor);
     const collected: SuppressionRecord[] = [];
     let pages = 0;
-    let scannedItems = 0;
 
-    while (collected.length < limit && pages < MAX_SCAN_PAGES && scannedItems < MAX_SCANNED_ITEMS) {
+    while (collected.length < limit && pages < MAX_SCAN_PAGES) {
       pages++;
-      const scanLimit = Math.min(SCAN_BATCH_SIZE, MAX_SCANNED_ITEMS - scannedItems);
       const result = await this.dynamo.send(
         new ScanCommand({
           TableName: this.config.tableName,
           FilterExpression: "SK = :sk",
           ExpressionAttributeValues: marshall({ ":sk": SUPPRESSION_SK }),
-          Limit: scanLimit,
           ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
         }),
       );
 
-      scannedItems += result.ScannedCount ?? scanLimit;
       const rawItems = result.Items ?? [];
 
       for (let idx = 0; idx < rawItems.length; idx++) {
@@ -132,7 +140,8 @@ export class SuppressionService {
 
   /** Remove suppression from DynamoDB profile + record, and best-effort remove from SES account list. */
   async remove(email: string): Promise<{ removed: true; sesCleared: boolean }> {
-    const pk = subscriberPK(email);
+    const normalizedEmail = normalizeEmail(email);
+    const pk = subscriberPK(normalizedEmail);
 
     await this.dynamo.send(
       new DeleteItemCommand({
@@ -155,7 +164,9 @@ export class SuppressionService {
 
     let sesCleared = false;
     try {
-      await this.ses.send(new DeleteSuppressedDestinationCommand({ EmailAddress: email }));
+      await this.ses.send(
+        new DeleteSuppressedDestinationCommand({ EmailAddress: normalizedEmail }),
+      );
       sesCleared = true;
     } catch {
       // Address may not be in SES suppression list or IAM may lack ses:DeleteSuppressedDestination

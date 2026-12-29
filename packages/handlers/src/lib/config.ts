@@ -25,9 +25,22 @@ export function resolveConfig(): ResolvedConfig {
     templateBucket: required("TEMPLATE_BUCKET"),
     sesConfigSet: required("SES_CONFIG_SET"),
     unsubscribeBaseUrl: process.env.UNSUBSCRIBE_BASE_URL ?? "",
-    unsubscribeSecret: required("UNSUBSCRIBE_SECRET"),
+    unsubscribeSecret: process.env.UNSUBSCRIBE_SECRET ?? "",
     eventBusName: process.env.EVENT_BUS_NAME ?? "",
     dataTtlDays: process.env.DATA_TTL_DAYS ? parseInt(process.env.DATA_TTL_DAYS, 10) : undefined,
     replyForwardTo: process.env.REPLY_FORWARD_TO || undefined,
   };
+}
+
+/**
+ * Asserts UNSUBSCRIBE_SECRET is present. Only SendEmailFn and UnsubscribeFn
+ * receive UNSUBSCRIBE_SECRET in their Lambda environment.
+ */
+export function requireUnsubscribeSecret(
+  config: Pick<ResolvedConfig, "unsubscribeSecret">,
+): string {
+  if (!config.unsubscribeSecret) {
+    throw new Error("Missing required environment variable: UNSUBSCRIBE_SECRET");
+  }
+  return config.unsubscribeSecret;
 }

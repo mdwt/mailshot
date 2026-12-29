@@ -70,6 +70,11 @@ const SERIES = [
     label: "Bounces",
     color: "var(--danger)",
   },
+  {
+    key: "unsubscribe",
+    label: "Unsubscribes",
+    color: "var(--warning)",
+  },
 ] as const;
 
 function EngagementTooltip({ active, label, payload }: CustomTooltipProps) {
@@ -107,7 +112,12 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
   const hasActivity = React.useMemo(
     () =>
       data.some(
-        (point) => point.delivery > 0 || point.open > 0 || point.click > 0 || point.bounce > 0,
+        (point) =>
+          point.delivery > 0 ||
+          point.open > 0 ||
+          point.click > 0 ||
+          point.bounce > 0 ||
+          (point.unsubscribe ?? 0) > 0,
       ),
     [data],
   );
@@ -122,7 +132,7 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
             Engagement over time
           </h2>
           <InfoTooltip
-            content={`Daily deliveries, opens, clicks, and bounces across the last ${days} days.`}
+            content={`Daily deliveries, opens, clicks, bounces, and unsubscribes across the last ${days} days.`}
             label="About engagement over time"
           />
         </div>
@@ -216,6 +226,13 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
                   name="Bounces"
                   stackId="engagement"
                   fill="var(--danger)"
+                  animationDuration={220}
+                />
+                <Bar
+                  dataKey="unsubscribe"
+                  name="Unsubscribes"
+                  stackId="engagement"
+                  fill="var(--warning)"
                   radius={[3, 3, 0, 0]}
                   animationDuration={220}
                 />

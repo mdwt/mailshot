@@ -285,6 +285,7 @@ export function DashboardClient() {
 
   const bounceRate = stats?.bounceRate ?? 0;
   const complaintRate = stats?.complaintRate ?? 0;
+  const unsubscribeRate = stats?.unsubscribeRate ?? 0;
   const bounceTone = getRateTone(bounceRate, BOUNCE_ELEVATED_RATIO, BOUNCE_WARN_RATIO);
   const complaintTone = getRateTone(complaintRate, COMPLAINT_ELEVATED_RATIO, COMPLAINT_WARN_RATIO);
 
@@ -470,6 +471,9 @@ export function DashboardClient() {
               <Badge tone={stats ? complaintTone : "neutral"}>
                 Complaint{" "}
                 {stats ? formatPercent(complaintRate, { isRatio: true, decimals: 2 }) : "—"}
+              </Badge>
+              <Badge tone="neutral">
+                Unsub {stats ? formatPercent(unsubscribeRate, { isRatio: true, decimals: 2 }) : "—"}
               </Badge>
             </div>
           </div>

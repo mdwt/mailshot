@@ -142,21 +142,31 @@ export interface CheckConditionOutput {
 export interface UnsubscribeTokenPayload {
   email: string;
   sendTimestamp: string;
+  sequenceId?: string;
+  templateKey?: string;
 }
 
 // ── Email event (engagement tracking) ────────────────────────────────────────
 
-export type EmailEventType = "delivery" | "open" | "click" | "bounce" | "complaint" | "reply";
+export type EmailEventType =
+  | "delivery"
+  | "open"
+  | "click"
+  | "bounce"
+  | "complaint"
+  | "reply"
+  | "unsubscribe";
 
 export interface EmailEvent {
   PK: string; // SUB#<email>
-  SK: string; // EVT#<ISO timestamp>#<eventType>
+  SK: string; // EVT#<ISO timestamp>#<eventType>[#<suffix>]
   eventType: EmailEventType;
   templateKey: string;
   sequenceId: string;
   subject: string;
   linkUrl?: string;
   userAgent?: string;
+  bounceType?: string;
   sesMessageId: string;
   timestamp: string;
   ttl: number;
@@ -331,6 +341,7 @@ export interface SequenceStatsCounters {
   bounceCount: number;
   complaintCount: number;
   replyCount?: number;
+  unsubscribeCount?: number;
 }
 
 export interface StepFunnelMetric {
@@ -341,6 +352,7 @@ export interface StepFunnelMetric {
   clicks: number;
   bounces: number;
   complaints: number;
+  unsubscribes?: number;
   openRate: number;
   clickRate: number;
 }
@@ -353,6 +365,7 @@ export interface TimeSeriesPoint {
   bounce: number;
   complaint: number;
   reply: number;
+  unsubscribe: number;
 }
 
 // ── Tag item (inverted index) ──────────────────────────────────────────────

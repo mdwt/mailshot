@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type DynamoDBClient,
   GetItemCommand,
@@ -13,8 +14,10 @@ import {
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { type SFNClient, StopExecutionCommand } from "@aws-sdk/client-sfn";
 import {
+  normalizeEmail,
   subscriberPK,
   executionSK,
+  eventSK,
   tagPK,
   PROFILE_SK,
   EXEC_SK_PREFIX,
@@ -71,26 +74,38 @@ export class SubscribersService {
   ) {}
 
   async get(email: string): Promise<SubscriberDetail> {
-    const pk = subscriberPK(email);
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.tableName,
-        KeyConditionExpression: "PK = :pk",
-        ExpressionAttributeValues: marshall({ ":pk": pk }),
-      }),
-    );
+    const pk = subscriberPK(normalizeEmail(email));
+    const items: Record<string, unknown>[] = [];
+    let lastKey: Record<string, AttributeValue> | undefined;
 
-    const items = (result.Items ?? []).map((i) => unmarshall(i));
+    do {
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.tableName,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: marshall({ ":pk": pk }),
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+      for (const raw of result.Items ?? []) {
+        items.push(unmarshall(raw));
+      }
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+
     const profile =
-      (items.find((i) => i.SK === PROFILE_SK) as SubscriberProfile | undefined) ?? null;
+      (items.find((i) => i.SK === PROFILE_SK) as unknown as SubscriberProfile | undefined) ?? null;
     const executions = items.filter((i) =>
       String(i.SK).startsWith(EXEC_SK_PREFIX),
-    ) as ActiveExecution[];
-    const sendLog = (items.filter((i) => String(i.SK).startsWith(SENT_SK_PREFIX)) as SendLog[])
+    ) as unknown as ActiveExecution[];
+    const sendLog = (
+      items.filter((i) => String(i.SK).startsWith(SENT_SK_PREFIX)) as unknown as SendLog[]
+    )
       .sort((a, b) => b.SK.localeCompare(a.SK))
       .slice(0, 50);
     const suppression =
-      (items.find((i) => i.SK === SUPPRESSION_SK) as SuppressionRecord | undefined) ?? null;
+      (items.find((i) => i.SK === SUPPRESSION_SK) as unknown as SuppressionRecord | undefined) ??
+      null;
 
     return { profile, executions, sendLog, suppression };
   }
@@ -385,7 +400,7 @@ export class SubscribersService {
         TableName: this.config.tableName,
         KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
         ExpressionAttributeValues: marshall({
-          ":pk": subscriberPK(email),
+          ":pk": subscriberPK(normalizeEmail(email)),
           ":prefix": SENT_SK_PREFIX,
         }),
         ScanIndexForward: false,
@@ -402,10 +417,11 @@ export class SubscribersService {
 
   async upsert(subscriber: Subscriber): Promise<{ upserted: true }> {
     const now = new Date().toISOString();
-    const pk = subscriberPK(subscriber.email);
+    const email = normalizeEmail(subscriber.email);
+    const pk = subscriberPK(email);
     const expressionParts = ["email = :email", "firstName = :firstName", "updatedAt = :updatedAt"];
     const expressionValues: Record<string, unknown> = {
-      ":email": subscriber.email,
+      ":email": email,
       ":firstName": subscriber.firstName,
       ":updatedAt": now,
       ":createdAt": now,
@@ -439,7 +455,7 @@ export class SubscribersService {
         await this.dynamo.send(
           new PutItemCommand({
             TableName: this.config.tableName,
-            Item: marshall({ PK: tagPK(tag), SK: pk, email: subscriber.email, taggedAt: now }),
+            Item: marshall({ PK: tagPK(tag), SK: pk, email, taggedAt: now }),
           }),
         );
       }
@@ -462,7 +478,7 @@ export class SubscribersService {
     const failed: Array<{ email: string; error: string }> = [];
 
     for (const sub of subscribers) {
-      const email = sub.email?.trim().toLowerCase();
+      const email = normalizeEmail(sub.email ?? "");
       if (!email || !email.includes("@")) {
         failed.push({ email: sub.email ?? "", error: "Invalid email address" });
         continue;
@@ -482,6 +498,7 @@ export class SubscribersService {
   }
 
   async update(email: string, attributes: Record<string, unknown>): Promise<{ updated: true }> {
+    const normalizedEmail = normalizeEmail(email);
     const parts: string[] = [];
     const values: Record<string, unknown> = { ":now": new Date().toISOString() };
     const names: Record<string, string> = {};
@@ -509,7 +526,7 @@ export class SubscribersService {
     await this.dynamo.send(
       new UpdateItemCommand({
         TableName: this.config.tableName,
-        Key: marshall({ PK: subscriberPK(email), SK: PROFILE_SK }),
+        Key: marshall({ PK: subscriberPK(normalizedEmail), SK: PROFILE_SK }),
         UpdateExpression: `SET ${parts.join(", ")}, updatedAt = :now`,
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: marshall(values),
@@ -521,27 +538,38 @@ export class SubscribersService {
   }
 
   async delete(email: string): Promise<{ deleted: true; itemCount: number }> {
-    const pk = subscriberPK(email);
+    const pk = subscriberPK(normalizeEmail(email));
 
-    const [mainItems, eventItems] = await Promise.all([
-      this.dynamo.send(
-        new QueryCommand({
-          TableName: this.config.tableName,
-          KeyConditionExpression: "PK = :pk",
-          ExpressionAttributeValues: marshall({ ":pk": pk }),
-        }),
-      ),
-      this.dynamo.send(
-        new QueryCommand({
-          TableName: this.config.eventsTableName,
-          KeyConditionExpression: "PK = :pk",
-          ExpressionAttributeValues: marshall({ ":pk": pk }),
-          ProjectionExpression: "PK, SK",
-        }),
-      ),
+    const queryAll = async (
+      tableName: string,
+      projectionExpression?: string,
+    ): Promise<Record<string, AttributeValue>[]> => {
+      const rows: Record<string, AttributeValue>[] = [];
+      let lastKey: Record<string, AttributeValue> | undefined;
+      do {
+        const res = await this.dynamo.send(
+          new QueryCommand({
+            TableName: tableName,
+            KeyConditionExpression: "PK = :pk",
+            ExpressionAttributeValues: marshall({ ":pk": pk }),
+            ...(projectionExpression ? { ProjectionExpression: projectionExpression } : {}),
+            ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+          }),
+        );
+        rows.push(...(res.Items ?? []));
+        lastKey = res.LastEvaluatedKey;
+      } while (lastKey);
+      return rows;
+    };
+
+    const [mainRawItems, eventRawItems] = await Promise.all([
+      queryAll(this.config.tableName),
+      this.config.eventsTableName
+        ? queryAll(this.config.eventsTableName, "PK, SK")
+        : Promise.resolve([]),
     ]);
 
-    const mainUnmarshalled = (mainItems.Items ?? []).map((i) => unmarshall(i));
+    const mainUnmarshalled = mainRawItems.map((i) => unmarshall(i));
     let deletedCount = 0;
 
     // Clean up inverted TAG# rows from profile
@@ -586,7 +614,7 @@ export class SubscribersService {
     }
 
     // Delete subscriber-side main items
-    for (const raw of mainItems.Items ?? []) {
+    for (const raw of mainRawItems) {
       await this.dynamo.send(
         new DeleteItemCommand({
           TableName: this.config.tableName,
@@ -597,7 +625,7 @@ export class SubscribersService {
     }
 
     // Delete engagement events
-    for (const raw of eventItems.Items ?? []) {
+    for (const raw of eventRawItems) {
       await this.dynamo.send(
         new DeleteItemCommand({
           TableName: this.config.eventsTableName,
@@ -611,14 +639,17 @@ export class SubscribersService {
   }
 
   /**
-   * Mark subscriber unsubscribed and stop active non-transactional executions
-   * (cleaning both subscriber-side and sequence-side EXEC rows transactionally).
+   * Mark subscriber unsubscribed, stop active non-transactional executions
+   * (cleaning both subscriber-side and sequence-side EXEC rows transactionally),
+   * and record an "unsubscribe" event in the events table.
    */
   async unsubscribe(
     email: string,
     skipTransactional: boolean = true,
   ): Promise<{ unsubscribed: true; executionsStopped: number }> {
-    const pk = subscriberPK(email);
+    const normalizedEmail = normalizeEmail(email);
+    const pk = subscriberPK(normalizedEmail);
+    const now = new Date().toISOString();
 
     await this.dynamo.send(
       new UpdateItemCommand({
@@ -627,23 +658,31 @@ export class SubscribersService {
         UpdateExpression: "SET unsubscribed = :val, updatedAt = :now",
         ExpressionAttributeValues: marshall({
           ":val": true,
-          ":now": new Date().toISOString(),
+          ":now": now,
         }),
       }),
     );
 
-    const execResult = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.tableName,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
-        ExpressionAttributeValues: marshall({
-          ":pk": pk,
-          ":prefix": EXEC_SK_PREFIX,
+    const executions: ActiveExecution[] = [];
+    let lastExecKey: Record<string, AttributeValue> | undefined;
+    do {
+      const execResult = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.tableName,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+          ExpressionAttributeValues: marshall({
+            ":pk": pk,
+            ":prefix": EXEC_SK_PREFIX,
+          }),
+          ...(lastExecKey ? { ExclusiveStartKey: lastExecKey } : {}),
         }),
-      }),
-    );
+      );
+      for (const raw of execResult.Items ?? []) {
+        executions.push(unmarshall(raw) as ActiveExecution);
+      }
+      lastExecKey = execResult.LastEvaluatedKey;
+    } while (lastExecKey);
 
-    const executions = (execResult.Items ?? []).map((i) => unmarshall(i) as ActiveExecution);
     let stopped = 0;
 
     for (const exec of executions) {
@@ -681,6 +720,27 @@ export class SubscribersService {
       stopped++;
     }
 
+    if (this.config.eventsTableName) {
+      const suffix = randomUUID().slice(0, 8);
+      const ttl = Math.floor(Date.now() / 1000) + 90 * 24 * 60 * 60;
+      await this.dynamo.send(
+        new PutItemCommand({
+          TableName: this.config.eventsTableName,
+          Item: marshall({
+            PK: pk,
+            SK: eventSK(now, "unsubscribe", suffix),
+            eventType: "unsubscribe",
+            templateKey: "unsubscribe",
+            sequenceId: "studio",
+            subject: "Unsubscribed via Studio",
+            sesMessageId: "studio-unsubscribe",
+            timestamp: now,
+            ttl,
+          }),
+        }),
+      );
+    }
+
     return { unsubscribed: true, executionsStopped: stopped };
   }
 
@@ -688,7 +748,7 @@ export class SubscribersService {
     await this.dynamo.send(
       new UpdateItemCommand({
         TableName: this.config.tableName,
-        Key: marshall({ PK: subscriberPK(email), SK: PROFILE_SK }),
+        Key: marshall({ PK: subscriberPK(normalizeEmail(email)), SK: PROFILE_SK }),
         UpdateExpression: "SET unsubscribed = :val, updatedAt = :now",
         ExpressionAttributeValues: marshall({
           ":val": false,

@@ -101,13 +101,14 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     const friendly = toFriendlyError(err, "send the test email");
+    const isSuppressed = err instanceof Error && err.message.toLowerCase().includes("suppressed");
     return NextResponse.json(
       {
-        title: friendly.title,
+        title: isSuppressed ? "Recipient is suppressed" : friendly.title,
         error: friendly.message,
         action: friendly.action,
       },
-      { status: 500 },
+      { status: isSuppressed ? 400 : 500 },
     );
   }
 }

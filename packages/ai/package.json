@@ -30,16 +30,16 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "@ai-sdk/amazon-bedrock": "latest",
-    "@ai-sdk/anthropic": "latest",
-    "@ai-sdk/google": "latest",
-    "@ai-sdk/openai": "latest",
-    "@ai-sdk/openai-compatible": "latest",
+    "@ai-sdk/amazon-bedrock": "^5.0.173",
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/google": "^4.0.149",
+    "@ai-sdk/openai": "^4.0.145",
+    "@ai-sdk/openai-compatible": "^3.0.112",
     "@aws-sdk/credential-providers": "^3.1009.0",
-    "@json-render/core": "latest",
+    "@json-render/core": "^0.24.0",
     "@mailshot/email-components": "workspace:*",
     "@mailshot/shared": "workspace:*",
-    "ai": "latest",
+    "ai": "^7.1.22",
     "zod": "^3.25.67"
   }
 }

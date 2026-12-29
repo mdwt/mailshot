@@ -8,8 +8,15 @@ import { type DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { type SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { Liquid } from "liquidjs";
-import { subscriberPK, PROFILE_SK, extractAttributes, htmlToPlainText } from "@mailshot/shared";
-import type { EmailTemplateSpecDocument, SenderConfig } from "@mailshot/shared";
+import {
+  normalizeEmail,
+  subscriberPK,
+  PROFILE_SK,
+  SUPPRESSION_SK,
+  extractAttributes,
+  htmlToPlainText,
+} from "@mailshot/shared";
+import type { EmailTemplateSpecDocument, SenderConfig, SuppressionRecord } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
 
 const liquid = new Liquid();
@@ -38,10 +45,21 @@ export interface SendTestEmailInput {
   text?: string;
   sender: Pick<SenderConfig, "fromEmail" | "fromName" | "replyToEmail">;
   sampleData?: Record<string, unknown>;
+  /** Explicit override to skip suppression check (defaults to false / strict). */
+  bypassSuppression?: boolean;
 }
 
 function normalizeTemplateKey(key: string): string {
   return key.replace(/\.(html|txt|email\.json)$/, "");
+}
+
+function formatFromAddress(fromEmail: string, fromName?: string): string {
+  const cleanEmail = fromEmail.replace(/[\r\n]/g, "").trim();
+  if (!fromName) return cleanEmail;
+  const cleanName = fromName.replace(/[\r\n]+/g, " ").trim();
+  if (!cleanName) return cleanEmail;
+  const escaped = cleanName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escaped}" <${cleanEmail}>`;
 }
 
 export class TemplatesService {
@@ -296,20 +314,64 @@ export class TemplatesService {
   }
 
   async sendTestEmail(input: SendTestEmailInput): Promise<{ messageId: string }> {
+    const toEmail = normalizeEmail(input.to);
+    const pk = subscriberPK(toEmail);
+
+    if (!input.bypassSuppression) {
+      const [suppRes, profileRes] = await Promise.all([
+        this.dynamo.send(
+          new GetItemCommand({
+            TableName: this.config.tableName,
+            Key: marshall({ PK: pk, SK: SUPPRESSION_SK }),
+          }),
+        ),
+        this.dynamo.send(
+          new GetItemCommand({
+            TableName: this.config.tableName,
+            Key: marshall({ PK: pk, SK: PROFILE_SK }),
+            ProjectionExpression: "suppressed",
+          }),
+        ),
+      ]);
+
+      if (suppRes.Item) {
+        const record = unmarshall(suppRes.Item) as SuppressionRecord;
+        const reasonText =
+          record.reason === "complaint"
+            ? "a previous spam complaint"
+            : record.bounceType
+              ? `a previous ${record.bounceType.toLowerCase()} bounce`
+              : "a previous bounce";
+        throw new Error(
+          `Cannot send test email to ${toEmail} because this address is suppressed due to ${reasonText}. Remove the suppression first or use another recipient.`,
+        );
+      }
+
+      if (profileRes.Item && unmarshall(profileRes.Item).suppressed === true) {
+        throw new Error(
+          `Cannot send test email to ${toEmail} because this subscriber is marked as suppressed. Remove the suppression first or use another recipient.`,
+        );
+      }
+    }
+
     const vars = input.sampleData ?? {};
     const renderedHtml = await this.renderLiquid(input.html, vars);
     const renderedText = await this.renderLiquid(input.text ?? htmlToPlainText(input.html), vars);
-    const renderedSubject = await this.renderLiquid(input.subject, vars);
+    const renderedSubject = (await this.renderLiquid(input.subject, vars))
+      .replace(/[\r\n]+/g, " ")
+      .trim();
 
-    const fromAddress = input.sender.fromName
-      ? `${input.sender.fromName} <${input.sender.fromEmail}>`
-      : input.sender.fromEmail;
+    const fromAddress = formatFromAddress(input.sender.fromEmail, input.sender.fromName);
+    const cleanReplyTo = input.sender.replyToEmail?.replace(/[\r\n]/g, "").trim();
 
     const res = await this.ses.send(
       new SendEmailCommand({
         FromEmailAddress: fromAddress,
-        Destination: { ToAddresses: [input.to] },
-        ...(input.sender.replyToEmail ? { ReplyToAddresses: [input.sender.replyToEmail] } : {}),
+        Destination: { ToAddresses: [toEmail] },
+        ...(cleanReplyTo ? { ReplyToAddresses: [cleanReplyTo] } : {}),
+        ...(this.config.sesConfigSetName
+          ? { ConfigurationSetName: this.config.sesConfigSetName }
+          : {}),
         Content: {
           Simple: {
             Subject: { Data: `[Test] ${renderedSubject}`, Charset: "UTF-8" },

@@ -49,6 +49,7 @@ function fillTimeSeriesWindow(
         bounce: 0,
         complaint: 0,
         reply: 0,
+        unsubscribe: 0,
       },
     );
   }

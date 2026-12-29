@@ -19,12 +19,14 @@ export interface SendEmailParams {
 }
 
 export async function sendEmail(params: SendEmailParams): Promise<string> {
-  logger.info("Sending email via SES", {
-    to: params.to,
+  logger.debug("Sending email via SES", {
+    email: params.to,
     subject: params.subject,
     templateKey: params.templateKey,
     sequenceId: params.sequenceId,
   });
+
+  const emitListUnsubscribe = params.listUnsubscribe !== false && Boolean(params.unsubscribeUrl);
 
   const result = await ses.send(
     new SendEmailCommand({
@@ -39,7 +41,7 @@ export async function sendEmail(params: SendEmailParams): Promise<string> {
             ...(params.textBody ? { Text: { Data: params.textBody, Charset: "UTF-8" } } : {}),
           },
           Headers: [
-            ...(params.listUnsubscribe !== false
+            ...(emitListUnsubscribe
               ? [
                   {
                     Name: "List-Unsubscribe",
@@ -71,9 +73,9 @@ export async function sendEmail(params: SendEmailParams): Promise<string> {
   );
 
   const messageId = result.MessageId ?? "unknown";
-  logger.info("Email sent successfully", {
-    messageId,
-    to: params.to,
+  logger.debug("SES send succeeded", {
+    sesMessageId: messageId,
+    email: params.to,
     templateKey: params.templateKey,
   });
   return messageId;

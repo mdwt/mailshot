@@ -62,13 +62,23 @@ const SYSTEM_PROFILE_KEYS = new Set([
   "tags",
 ]);
 
-type EventFilter = "all" | "delivery" | "open" | "click" | "bounce" | "complaint";
+type EventFilter =
+  | "all"
+  | "delivery"
+  | "open"
+  | "click"
+  | "reply"
+  | "unsubscribe"
+  | "bounce"
+  | "complaint";
 
 const EVENT_FILTERS: Array<{ value: EventFilter; label: string }> = [
   { value: "all", label: "All" },
   { value: "delivery", label: "Delivered" },
   { value: "open", label: "Opened" },
   { value: "click", label: "Clicked" },
+  { value: "reply", label: "Replied" },
+  { value: "unsubscribe", label: "Unsubscribed" },
   { value: "bounce", label: "Bounced" },
   { value: "complaint", label: "Complained" },
 ];
@@ -166,6 +176,8 @@ function getEventMeta(type: EmailEventType): { label: string; tone: BadgeTone } 
       return { label: "Clicked", tone: "accent" };
     case "reply":
       return { label: "Replied", tone: "accent" };
+    case "unsubscribe":
+      return { label: "Unsubscribed", tone: "warning" };
     case "bounce":
       return { label: "Bounced", tone: "danger" };
     case "complaint":
@@ -693,9 +705,16 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
         header: "Template",
         cell: ({ row }) => {
           const evt = row.original;
+          const isSyntheticUnsubscribe =
+            evt.eventType === "unsubscribe" &&
+            (evt.sequenceId === "studio" || evt.templateKey === "unsubscribe");
           return (
             <div className="flex min-w-0 flex-col gap-0.5">
-              {evt.templateKey ? (
+              {isSyntheticUnsubscribe ? (
+                <span className="truncate font-sans text-xs font-medium text-content-primary">
+                  {evt.sequenceId === "studio" ? "Studio" : "Unsubscribe"}
+                </span>
+              ) : evt.templateKey ? (
                 <Link
                   href={`/studio/${encodeURIComponent(evt.templateKey)}`}
                   className="truncate font-sans text-xs font-medium text-accent hover:underline"
@@ -737,6 +756,13 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
             return (
               <span className="block max-w-[210px] truncate text-xs text-content-secondary">
                 {evt.linkUrl}
+              </span>
+            );
+          }
+          if (evt.eventType === "bounce" && evt.bounceType) {
+            return (
+              <span className="block max-w-[210px] truncate text-xs text-content-secondary">
+                {evt.bounceType}
               </span>
             );
           }
@@ -1393,7 +1419,7 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
                   ) : (
                     <EmptyState
                       title="No engagement activity yet"
-                      description="Deliveries, opens, clicks, bounces, and complaints appear here as Amazon SES reports them."
+                      description="Deliveries, opens, clicks, replies, unsubscribes, bounces, and complaints appear here as events are recorded."
                     />
                   )
                 }

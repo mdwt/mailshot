@@ -37,14 +37,26 @@ function buildSkRange(
   };
 }
 
+/**
+ * Only hard/permanent (or undetermined/legacy untyped) bounces count toward
+ * SES bounce-rate thresholds; transient soft bounces are excluded.
+ */
+function isHardBounce(event: EmailEvent): boolean {
+  return (
+    !event.bounceType || event.bounceType === "Permanent" || event.bounceType === "Undetermined"
+  );
+}
+
 export interface DeliveryStatsSummary {
   period: { startDate: string; endDate: string };
   counts: Record<EmailEventType, number>;
   total: number;
+  unsubscribes: number;
   openRate: number;
   clickRate: number;
   bounceRate: number;
   complaintRate: number;
+  unsubscribeRate: number;
 }
 
 export interface LinkClickStat {
@@ -53,11 +65,165 @@ export interface LinkClickStat {
   uniqueSubscribers: number;
 }
 
+export interface TemplateFunnelWithSource extends StepFunnelMetric {
+  sequenceId?: string;
+}
+
 export class EngagementService {
   constructor(
     private readonly config: MailshotAdminConfig,
     private readonly dynamo: DynamoDBClient,
   ) {}
+
+  private async queryEvents(params: {
+    indexName?: string;
+    keyConditionExpression: string;
+    expressionValues: Record<string, unknown>;
+    eventType?: EmailEventType;
+    limit?: number;
+  }): Promise<EmailEvent[]> {
+    const filterValues: Record<string, unknown> = {};
+    let filterExpression: string | undefined;
+
+    if (params.eventType) {
+      filterExpression = "eventType = :eventType";
+      filterValues[":eventType"] = params.eventType;
+    }
+
+    const marshalledValues = marshall({
+      ...params.expressionValues,
+      ...filterValues,
+    });
+
+    const items: EmailEvent[] = [];
+    let lastKey: Record<string, AttributeValue> | undefined;
+
+    do {
+      const remaining = params.limit !== undefined ? params.limit - items.length : undefined;
+      // Never pass a small Limit alongside FilterExpression since DynamoDB
+      // applies Limit before FilterExpression.
+      const queryLimit = remaining !== undefined && !filterExpression ? remaining : undefined;
+
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.eventsTableName,
+          ...(params.indexName ? { IndexName: params.indexName } : {}),
+          KeyConditionExpression: params.keyConditionExpression,
+          ...(filterExpression ? { FilterExpression: filterExpression } : {}),
+          ExpressionAttributeValues: marshalledValues,
+          ScanIndexForward: false,
+          ...(queryLimit !== undefined ? { Limit: queryLimit } : {}),
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      for (const raw of result.Items ?? []) {
+        items.push(unmarshall(raw) as EmailEvent);
+        if (params.limit !== undefined && items.length >= params.limit) {
+          return items;
+        }
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+
+    return items;
+  }
+
+  private async scanAllEvents(
+    filterExpression: string,
+    expressionValues: Record<string, unknown>,
+  ): Promise<EmailEvent[]> {
+    const items: EmailEvent[] = [];
+    let lastKey: Record<string, AttributeValue> | undefined;
+    const marshalledValues = marshall(expressionValues);
+
+    do {
+      const result = await this.dynamo.send(
+        new ScanCommand({
+          TableName: this.config.eventsTableName,
+          FilterExpression: filterExpression,
+          ExpressionAttributeValues: marshalledValues,
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      for (const raw of result.Items ?? []) {
+        items.push(unmarshall(raw) as EmailEvent);
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+
+    return items;
+  }
+
+  private aggregateFunnelEvents(
+    events: EmailEvent[],
+    options?: { skipStudioSyntheticUnsubscribe?: boolean },
+  ): TemplateFunnelWithSource[] {
+    const byTemplate = new Map<
+      string,
+      {
+        sequenceId?: string;
+        subject?: string;
+        deliveries: number;
+        opens: number;
+        clicks: number;
+        bounces: number;
+        complaints: number;
+        unsubscribes: number;
+      }
+    >();
+
+    for (const evt of events) {
+      if (
+        options?.skipStudioSyntheticUnsubscribe &&
+        evt.sequenceId === "studio" &&
+        evt.templateKey === "unsubscribe"
+      ) {
+        continue;
+      }
+
+      const key = evt.templateKey || "unknown";
+      let entry = byTemplate.get(key);
+      if (!entry) {
+        entry = {
+          sequenceId: evt.sequenceId || undefined,
+          subject: evt.subject,
+          deliveries: 0,
+          opens: 0,
+          clicks: 0,
+          bounces: 0,
+          complaints: 0,
+          unsubscribes: 0,
+        };
+        byTemplate.set(key, entry);
+      }
+      if (!entry.subject && evt.subject) entry.subject = evt.subject;
+      if (!entry.sequenceId && evt.sequenceId) entry.sequenceId = evt.sequenceId;
+      if (evt.eventType === "delivery") entry.deliveries++;
+      else if (evt.eventType === "open") entry.opens++;
+      else if (evt.eventType === "click") entry.clicks++;
+      else if (evt.eventType === "bounce" && isHardBounce(evt)) entry.bounces++;
+      else if (evt.eventType === "complaint") entry.complaints++;
+      else if (evt.eventType === "unsubscribe") entry.unsubscribes++;
+    }
+
+    return [...byTemplate.entries()].map(([templateKey, m]) => ({
+      templateKey,
+      ...(m.sequenceId ? { sequenceId: m.sequenceId } : {}),
+      subject: m.subject,
+      deliveries: m.deliveries,
+      opens: m.opens,
+      clicks: m.clicks,
+      bounces: m.bounces,
+      complaints: m.complaints,
+      unsubscribes: m.unsubscribes,
+      openRate: m.deliveries > 0 ? m.opens / m.deliveries : 0,
+      clickRate: m.deliveries > 0 ? m.clicks / m.deliveries : 0,
+    }));
+  }
 
   async getSubscriberEvents(
     email: string,
@@ -69,30 +235,15 @@ export class EngagementService {
     },
   ): Promise<EmailEvent[]> {
     const skRange = buildSkRange(options?.startDate, options?.endDate);
-    const filterValues: Record<string, unknown> = {};
-    let filterExpression: string | undefined;
-
-    if (options?.eventType) {
-      filterExpression = "eventType = :eventType";
-      filterValues[":eventType"] = options.eventType;
-    }
-
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.eventsTableName,
-        KeyConditionExpression: `PK = :pk AND ${skRange.expression}`,
-        ...(filterExpression ? { FilterExpression: filterExpression } : {}),
-        ExpressionAttributeValues: marshall({
-          ":pk": subscriberPK(email),
-          ...skRange.values,
-          ...filterValues,
-        }),
-        ScanIndexForward: false,
-        Limit: Math.min(options?.limit ?? 50, 200),
-      }),
-    );
-
-    return (result.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
+    return this.queryEvents({
+      keyConditionExpression: `PK = :pk AND ${skRange.expression}`,
+      expressionValues: {
+        ":pk": subscriberPK(email),
+        ...skRange.values,
+      },
+      eventType: options?.eventType,
+      limit: Math.min(options?.limit ?? 50, 200),
+    });
   }
 
   async getSubscriberEventsPage(
@@ -115,7 +266,7 @@ export class EngagementService {
       filterValues[":eventType"] = options.eventType;
     }
 
-    const MAX_PAGES = 5;
+    const MAX_PAGES = 15;
     let lastKey: Record<string, AttributeValue> | undefined = decodeCursor(options?.cursor);
     const items: EmailEvent[] = [];
     let pages = 0;
@@ -133,7 +284,7 @@ export class EngagementService {
             ...filterValues,
           }),
           ScanIndexForward: false,
-          Limit: limit,
+          Limit: filterExpression ? Math.max(limit * 4, 100) : limit - items.length,
           ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
         }),
       );
@@ -150,7 +301,7 @@ export class EngagementService {
       }
 
       lastKey = result.LastEvaluatedKey;
-      if (!lastKey || !filterExpression) break;
+      if (!lastKey) break;
     }
 
     return { items, nextCursor: encodeCursor(lastKey) };
@@ -166,31 +317,16 @@ export class EngagementService {
     },
   ): Promise<EmailEvent[]> {
     const skRange = buildSkRange(options?.startDate, options?.endDate);
-    const filterValues: Record<string, unknown> = {};
-    let filterExpression: string | undefined;
-
-    if (options?.eventType) {
-      filterExpression = "eventType = :eventType";
-      filterValues[":eventType"] = options.eventType;
-    }
-
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.eventsTableName,
-        IndexName: TEMPLATE_INDEX,
-        KeyConditionExpression: `templateKey = :tk AND ${skRange.expression}`,
-        ...(filterExpression ? { FilterExpression: filterExpression } : {}),
-        ExpressionAttributeValues: marshall({
-          ":tk": templateKey,
-          ...skRange.values,
-          ...filterValues,
-        }),
-        ScanIndexForward: false,
-        Limit: Math.min(options?.limit ?? 100, 500),
-      }),
-    );
-
-    return (result.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
+    return this.queryEvents({
+      indexName: TEMPLATE_INDEX,
+      keyConditionExpression: `templateKey = :tk AND ${skRange.expression}`,
+      expressionValues: {
+        ":tk": templateKey,
+        ...skRange.values,
+      },
+      eventType: options?.eventType,
+      limit: Math.min(options?.limit ?? 100, 500),
+    });
   }
 
   async getSequenceEvents(
@@ -203,46 +339,24 @@ export class EngagementService {
     },
   ): Promise<EmailEvent[]> {
     const skRange = buildSkRange(options?.startDate, options?.endDate);
-    const filterValues: Record<string, unknown> = {};
-    let filterExpression: string | undefined;
-
-    if (options?.eventType) {
-      filterExpression = "eventType = :eventType";
-      filterValues[":eventType"] = options.eventType;
-    }
-
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.eventsTableName,
-        IndexName: SEQUENCE_INDEX,
-        KeyConditionExpression: `sequenceId = :seqId AND ${skRange.expression}`,
-        ...(filterExpression ? { FilterExpression: filterExpression } : {}),
-        ExpressionAttributeValues: marshall({
-          ":seqId": sequenceId,
-          ...skRange.values,
-          ...filterValues,
-        }),
-        ScanIndexForward: false,
-        Limit: Math.min(options?.limit ?? 200, 1000),
-      }),
-    );
-
-    return (result.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
+    return this.queryEvents({
+      indexName: SEQUENCE_INDEX,
+      keyConditionExpression: `sequenceId = :seqId AND ${skRange.expression}`,
+      expressionValues: {
+        ":seqId": sequenceId,
+        ...skRange.values,
+      },
+      eventType: options?.eventType,
+      limit: Math.min(options?.limit ?? 200, 1000),
+    });
   }
 
   async getDeliveryStats(startDate: string, endDate: string): Promise<DeliveryStatsSummary> {
-    const result = await this.dynamo.send(
-      new ScanCommand({
-        TableName: this.config.eventsTableName,
-        FilterExpression: "SK BETWEEN :skStart AND :skEnd",
-        ExpressionAttributeValues: marshall({
-          ":skStart": `${EVT_SK_PREFIX}${startDate}`,
-          ":skEnd": `${EVT_SK_PREFIX}${endDate}~`,
-        }),
-      }),
-    );
+    const items = await this.scanAllEvents("SK BETWEEN :skStart AND :skEnd", {
+      ":skStart": `${EVT_SK_PREFIX}${startDate}`,
+      ":skEnd": `${EVT_SK_PREFIX}${endDate}~`,
+    });
 
-    const items = (result.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
     const counts: Record<EmailEventType, number> = {
       delivery: 0,
       open: 0,
@@ -250,10 +364,15 @@ export class EngagementService {
       bounce: 0,
       complaint: 0,
       reply: 0,
+      unsubscribe: 0,
     };
 
     for (const item of items) {
-      if (item.eventType in counts) {
+      if (item.eventType === "bounce") {
+        if (isHardBounce(item)) {
+          counts.bounce++;
+        }
+      } else if (item.eventType in counts) {
         counts[item.eventType]++;
       }
     }
@@ -265,68 +384,55 @@ export class EngagementService {
       period: { startDate, endDate },
       counts,
       total: items.length,
+      unsubscribes: counts.unsubscribe,
       openRate: delivered > 0 ? counts.open / delivered : 0,
       clickRate: delivered > 0 ? counts.click / delivered : 0,
       bounceRate: totalSentApprox > 0 ? counts.bounce / totalSentApprox : 0,
       complaintRate: delivered > 0 ? counts.complaint / delivered : 0,
+      unsubscribeRate: delivered > 0 ? counts.unsubscribe / delivered : 0,
     };
   }
 
-  /** Aggregate per-template funnel metrics for a sequence or broadcast. */
+  /** Aggregate per-template funnel metrics for a sequence or broadcast across all events. */
   async getSequenceFunnel(
     sequenceId: string,
     options?: { startDate?: string; endDate?: string },
   ): Promise<StepFunnelMetric[]> {
-    const events = await this.getSequenceEvents(sequenceId, {
-      ...options,
-      limit: 1000,
+    const skRange = buildSkRange(options?.startDate, options?.endDate);
+    const events = await this.queryEvents({
+      indexName: SEQUENCE_INDEX,
+      keyConditionExpression: `sequenceId = :seqId AND ${skRange.expression}`,
+      expressionValues: {
+        ":seqId": sequenceId,
+        ...skRange.values,
+      },
     });
 
-    const byTemplate = new Map<
-      string,
-      {
-        subject?: string;
-        deliveries: number;
-        opens: number;
-        clicks: number;
-        bounces: number;
-        complaints: number;
-      }
-    >();
-
-    for (const evt of events) {
-      const key = evt.templateKey || "unknown";
-      let entry = byTemplate.get(key);
-      if (!entry) {
-        entry = {
-          subject: evt.subject,
-          deliveries: 0,
-          opens: 0,
-          clicks: 0,
-          bounces: 0,
-          complaints: 0,
-        };
-        byTemplate.set(key, entry);
-      }
-      if (!entry.subject && evt.subject) entry.subject = evt.subject;
-      if (evt.eventType === "delivery") entry.deliveries++;
-      else if (evt.eventType === "open") entry.opens++;
-      else if (evt.eventType === "click") entry.clicks++;
-      else if (evt.eventType === "bounce") entry.bounces++;
-      else if (evt.eventType === "complaint") entry.complaints++;
-    }
-
-    return [...byTemplate.entries()].map(([templateKey, m]) => ({
-      templateKey,
-      subject: m.subject,
-      deliveries: m.deliveries,
-      opens: m.opens,
-      clicks: m.clicks,
-      bounces: m.bounces,
-      complaints: m.complaints,
-      openRate: m.deliveries > 0 ? m.opens / m.deliveries : 0,
-      clickRate: m.deliveries > 0 ? m.clicks / m.deliveries : 0,
+    return this.aggregateFunnelEvents(events).map((row) => ({
+      templateKey: row.templateKey,
+      subject: row.subject,
+      deliveries: row.deliveries,
+      opens: row.opens,
+      clicks: row.clicks,
+      bounces: row.bounces,
+      complaints: row.complaints,
+      unsubscribes: row.unsubscribes ?? 0,
+      openRate: row.openRate,
+      clickRate: row.clickRate,
     }));
+  }
+
+  /**
+   * Aggregate per-template funnel metrics across all sequences, broadcasts, and fire-and-forget
+   * sends in a date window (paginating all events without truncating sequences).
+   */
+  async getAllTemplatesFunnel(options?: {
+    startDate?: string;
+    endDate?: string;
+  }): Promise<TemplateFunnelWithSource[]> {
+    const skRange = buildSkRange(options?.startDate, options?.endDate);
+    const events = await this.scanAllEvents(skRange.expression, skRange.values);
+    return this.aggregateFunnelEvents(events, { skipStudioSyntheticUnsubscribe: true });
   }
 
   /** Group engagement events by YYYY-MM-DD for stacked time-series charts. */
@@ -335,26 +441,17 @@ export class EngagementService {
     startDate: string;
     endDate: string;
   }): Promise<TimeSeriesPoint[]> {
-    let events: EmailEvent[];
-    if (options.sequenceId) {
-      events = await this.getSequenceEvents(options.sequenceId, {
-        startDate: options.startDate,
-        endDate: options.endDate,
-        limit: 1000,
-      });
-    } else {
-      const res = await this.dynamo.send(
-        new ScanCommand({
-          TableName: this.config.eventsTableName,
-          FilterExpression: "SK BETWEEN :skStart AND :skEnd",
-          ExpressionAttributeValues: marshall({
-            ":skStart": `${EVT_SK_PREFIX}${options.startDate}`,
-            ":skEnd": `${EVT_SK_PREFIX}${options.endDate}~`,
-          }),
-        }),
-      );
-      events = (res.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
-    }
+    const skRange = buildSkRange(options.startDate, options.endDate);
+    const events = options.sequenceId
+      ? await this.queryEvents({
+          indexName: SEQUENCE_INDEX,
+          keyConditionExpression: `sequenceId = :seqId AND ${skRange.expression}`,
+          expressionValues: {
+            ":seqId": options.sequenceId,
+            ...skRange.values,
+          },
+        })
+      : await this.scanAllEvents(skRange.expression, skRange.values);
 
     const byDate = new Map<string, TimeSeriesPoint>();
     for (const evt of events) {
@@ -362,10 +459,23 @@ export class EngagementService {
       if (!date) continue;
       let point = byDate.get(date);
       if (!point) {
-        point = { date, delivery: 0, open: 0, click: 0, bounce: 0, complaint: 0, reply: 0 };
+        point = {
+          date,
+          delivery: 0,
+          open: 0,
+          click: 0,
+          bounce: 0,
+          complaint: 0,
+          reply: 0,
+          unsubscribe: 0,
+        };
         byDate.set(date, point);
       }
-      if (evt.eventType in point) {
+      if (evt.eventType === "bounce") {
+        if (isHardBounce(evt)) {
+          point.bounce++;
+        }
+      } else if (evt.eventType in point) {
         point[evt.eventType]++;
       }
     }
@@ -380,28 +490,21 @@ export class EngagementService {
     endDate?: string;
     limit?: number;
   }): Promise<LinkClickStat[]> {
-    let events: EmailEvent[];
-    if (options.sequenceId) {
-      events = await this.getSequenceEvents(options.sequenceId, {
-        eventType: "click",
-        startDate: options.startDate,
-        endDate: options.endDate,
-        limit: 1000,
-      });
-    } else {
-      const skRange = buildSkRange(options.startDate, options.endDate);
-      const res = await this.dynamo.send(
-        new ScanCommand({
-          TableName: this.config.eventsTableName,
-          FilterExpression: `${skRange.expression} AND eventType = :click`,
-          ExpressionAttributeValues: marshall({
+    const skRange = buildSkRange(options.startDate, options.endDate);
+    const events = options.sequenceId
+      ? await this.queryEvents({
+          indexName: SEQUENCE_INDEX,
+          keyConditionExpression: `sequenceId = :seqId AND ${skRange.expression}`,
+          expressionValues: {
+            ":seqId": options.sequenceId,
             ...skRange.values,
-            ":click": "click",
-          }),
-        }),
-      );
-      events = (res.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
-    }
+          },
+          eventType: "click",
+        })
+      : await this.scanAllEvents(`${skRange.expression} AND eventType = :click`, {
+          ...skRange.values,
+          ":click": "click",
+        });
 
     const map = new Map<string, { clicks: number; subscribers: Set<string> }>();
     for (const evt of events) {

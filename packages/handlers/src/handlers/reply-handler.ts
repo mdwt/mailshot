@@ -1,13 +1,18 @@
-import type { SNSEvent } from "aws-lambda";
+import { randomBytes } from "node:crypto";
+import type { Context, SNSEvent } from "aws-lambda";
 import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { EventBridgeClient, PutEventsCommand } from "@aws-sdk/client-eventbridge";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { simpleParser } from "mailparser";
-import { subscriberPK, eventSK } from "@mailshot/shared";
+import { normalizeEmail, subscriberPK, eventSK } from "@mailshot/shared";
 import { resolveConfig } from "../lib/config.js";
-import { getSubscriberProfile, getSendLogByMessageId } from "../lib/dynamo-client.js";
-import { createLogger } from "../lib/logger.js";
+import {
+  getSubscriberProfile,
+  getSendLogByMessageId,
+  incrementSequenceCounter,
+} from "../lib/dynamo-client.js";
+import { createLogger, extractErrorFields, withHandlerLogger } from "../lib/logger.js";
 
 const logger = createLogger("reply-handler");
 const dynamo = new DynamoDBClient({});
@@ -28,7 +33,7 @@ interface SESReceiptNotification {
       subject: string;
       messageId: string;
     };
-    headers: Array<{ name: string; value: string }>;
+    headers?: Array<{ name: string; value: string }>;
   };
   content: string; // Raw MIME email content
 }
@@ -40,173 +45,228 @@ function extractHeader(
   return headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value;
 }
 
-export const handler = async (event: SNSEvent): Promise<void> => {
-  logger.info("ReplyHandler invoked", { recordCount: event.Records.length });
-  const config = resolveConfig();
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n"]/g, "").trim();
+}
 
-  for (const record of event.Records) {
-    const notification = JSON.parse(record.Sns.Message) as SESReceiptNotification;
+export const handler = async (event: SNSEvent, context?: Context): Promise<void> => {
+  return withHandlerLogger("reply-handler", context, async ({ elapsedMs }) => {
+    logger.debug("ReplyHandler invoked", { recordCount: event.Records.length });
+    const config = resolveConfig();
 
-    if (notification.notificationType !== "Received") {
-      logger.debug("Skipping non-received notification", {
-        type: notification.notificationType,
-      });
-      continue;
-    }
+    for (const record of event.Records) {
+      const notification = JSON.parse(record.Sns.Message) as SESReceiptNotification;
 
-    // Parse the raw email content from the SNS notification
-    const parsed = await simpleParser(notification.content);
-    const fromAddress = parsed.from?.value?.[0]?.address ?? notification.mail.source;
-    const subject = parsed.subject ?? notification.mail.commonHeaders.subject ?? "";
-    const body = parsed.text ?? "";
-    const inReplyTo = parsed.inReplyTo ?? extractHeader(notification.mail.headers, "In-Reply-To");
-
-    logger.info("Processing inbound reply", {
-      from: fromAddress,
-      subject,
-      inReplyTo,
-    });
-
-    // Look up subscriber by sender email
-    const profile = await getSubscriberProfile(config.tableName, fromAddress);
-    if (!profile) {
-      logger.info("Sender is not a known subscriber, skipping", {
-        from: fromAddress,
-      });
-      continue;
-    }
-
-    // Best-effort correlation: match In-Reply-To header to send log
-    let sequenceId = "";
-    let templateKey = "";
-    if (inReplyTo) {
-      // In-Reply-To often contains the SES message ID (angle-bracket wrapped)
-      const messageId = inReplyTo.replace(/^<|>$/g, "");
-      const sendLog = await getSendLogByMessageId(config.tableName, fromAddress, messageId);
-      if (sendLog) {
-        sequenceId = sendLog.sequenceId;
-        templateKey = sendLog.templateKey;
-        logger.info("Correlated reply to original email", {
-          sequenceId,
-          templateKey,
-          sesMessageId: messageId,
+      if (notification.notificationType !== "Received") {
+        logger.debug("Skipping non-received notification", {
+          type: notification.notificationType,
         });
+        continue;
       }
-    }
 
-    // Write reply event to Events table (same pattern as engagement-handler)
-    const timestamp = notification.receipt.timestamp;
-    const now = new Date();
-    const ttl = config.dataTtlDays
-      ? Math.floor(now.getTime() / 1000) + config.dataTtlDays * 86400
-      : undefined;
+      // Parse the raw email content from the SNS notification
+      const parsed = await simpleParser(notification.content);
+      const rawFrom = parsed.from?.value?.[0]?.address ?? notification.mail.source;
+      const fromAddress = normalizeEmail(rawFrom);
+      const subject = parsed.subject ?? notification.mail.commonHeaders.subject ?? "";
+      const body = parsed.text ?? "";
+      const inReplyTo =
+        parsed.inReplyTo ?? extractHeader(notification.mail.headers ?? [], "In-Reply-To");
 
-    await dynamo.send(
-      new PutItemCommand({
-        TableName: config.eventsTableName,
-        Item: marshall(
-          {
-            PK: subscriberPK(fromAddress),
-            SK: eventSK(timestamp, "reply"),
-            eventType: "reply",
-            subject,
-            body,
-            templateKey,
+      // Look up subscriber by sender email
+      const profile = await getSubscriberProfile(config.tableName, fromAddress);
+      if (!profile) {
+        logger.info("Inbound reply from unknown sender skipped", {
+          outcome: "unknown_sender",
+          email: fromAddress,
+          durationMs: elapsedMs(),
+        });
+        continue;
+      }
+
+      // Best-effort correlation: match In-Reply-To header to send log
+      let sequenceId = "";
+      let templateKey = "";
+      const sesMessageId = inReplyTo?.replace(/^<|>$/g, "") ?? "";
+      if (sesMessageId) {
+        const sendLog = await getSendLogByMessageId(config.tableName, fromAddress, sesMessageId);
+        if (sendLog) {
+          sequenceId = sendLog.sequenceId;
+          templateKey = sendLog.templateKey;
+          logger.debug("Correlated reply to original email", {
+            email: fromAddress,
             sequenceId,
-            sesMessageId: inReplyTo?.replace(/^<|>$/g, "") ?? "",
-            timestamp,
-            ...(ttl !== undefined ? { ttl } : {}),
-          },
-          { removeUndefinedValues: true },
-        ),
-      }),
-    );
+            templateKey,
+            sesMessageId,
+          });
+        }
+      }
 
-    logger.info("Reply event written to Events table", {
-      email: fromAddress,
-      subject,
-    });
+      // Write reply event to Events table (same pattern as engagement-handler)
+      const timestamp = notification.receipt.timestamp;
+      const now = new Date();
+      const ttl = config.dataTtlDays
+        ? Math.floor(now.getTime() / 1000) + config.dataTtlDays * 86400
+        : undefined;
 
-    // Publish email.replied event to EventBridge
-    if (config.eventBusName) {
-      await eventBridge.send(
-        new PutEventsCommand({
-          Entries: [
+      await dynamo.send(
+        new PutItemCommand({
+          TableName: config.eventsTableName,
+          Item: marshall(
             {
-              EventBusName: config.eventBusName,
-              Source: "mailshot",
-              DetailType: "email.replied",
-              Detail: JSON.stringify({
-                email: fromAddress,
-                subject,
-                sequenceId,
-                templateKey,
-              }),
+              PK: subscriberPK(fromAddress),
+              SK: eventSK(timestamp, "reply", randomBytes(3).toString("hex")),
+              eventType: "reply",
+              subject,
+              body,
+              templateKey,
+              sequenceId,
+              sesMessageId,
+              timestamp,
+              ...(ttl !== undefined ? { ttl } : {}),
             },
-          ],
+            { removeUndefinedValues: true },
+          ),
         }),
       );
 
-      logger.info("Published email.replied event to EventBridge", {
-        email: fromAddress,
-        eventBus: config.eventBusName,
-      });
-    }
+      // Update sequence reply counter when correlated
+      if (sequenceId) {
+        try {
+          await incrementSequenceCounter(config.tableName, sequenceId, "reply");
+        } catch (err) {
+          logger.warn("Failed to increment reply counter", {
+            sequenceId,
+            email: fromAddress,
+            ...extractErrorFields(err),
+          });
+        }
+      }
 
-    // Forward reply to configured inbox
-    if (config.replyForwardTo) {
-      const recipient = notification.receipt.recipients[0]?.toLowerCase();
-      try {
-        const rewritten = rewriteFromHeader(notification.content, {
-          newFrom: `"Reply from ${fromAddress}" <${recipient}>`,
-          replyTo: fromAddress,
-        });
-
-        await ses.send(
-          new SendEmailCommand({
-            Destination: { ToAddresses: [config.replyForwardTo] },
-            Content: {
-              Raw: { Data: new Uint8Array(Buffer.from(rewritten, "utf-8")) },
-            },
+      // Publish email.replied event to EventBridge
+      if (config.eventBusName) {
+        await eventBridge.send(
+          new PutEventsCommand({
+            Entries: [
+              {
+                EventBusName: config.eventBusName,
+                Source: "mailshot",
+                DetailType: "email.replied",
+                Detail: JSON.stringify({
+                  email: fromAddress,
+                  subject,
+                  sequenceId,
+                  templateKey,
+                }),
+              },
+            ],
           }),
         );
-
-        logger.info("Forwarded reply", {
-          from: fromAddress,
-          forwardTo: config.replyForwardTo,
-          recipient,
-        });
-      } catch (err) {
-        logger.error("Failed to forward reply", {
-          error: err instanceof Error ? err.message : String(err),
-          from: fromAddress,
-          forwardTo: config.replyForwardTo,
-        });
       }
+
+      // Forward reply to configured inbox
+      let forwarded = false;
+      if (config.replyForwardTo) {
+        const safeFrom = sanitizeHeaderValue(fromAddress);
+        const safeRecipient = sanitizeHeaderValue(
+          (notification.receipt.recipients[0] ?? "").toLowerCase(),
+        ).replace(/[<>]/g, "");
+        try {
+          const rewritten = rewriteFromHeader(notification.content, {
+            newFrom: `"Reply from ${safeFrom}" <${safeRecipient}>`,
+            replyTo: safeFrom,
+          });
+
+          await ses.send(
+            new SendEmailCommand({
+              Destination: { ToAddresses: [config.replyForwardTo] },
+              Content: {
+                Raw: { Data: new Uint8Array(Buffer.from(rewritten, "utf-8")) },
+              },
+            }),
+          );
+          forwarded = true;
+        } catch (err) {
+          logger.error("Failed to forward reply", {
+            email: fromAddress,
+            forwardTo: config.replyForwardTo,
+            sequenceId,
+            templateKey,
+            sesMessageId,
+            ...extractErrorFields(err),
+          });
+        }
+      }
+
+      logger.info("Reply captured", {
+        outcome: "recorded",
+        email: fromAddress,
+        sequenceId,
+        templateKey,
+        sesMessageId,
+        forwarded,
+        durationMs: elapsedMs(),
+      });
+    }
+  });
+};
+
+/**
+ * Rewrites the RFC 5322 From/Reply-To headers strictly within the header section
+ * (before the first blank line), properly handling folded header continuations
+ * and leaving the email body completely untouched.
+ */
+export function rewriteFromHeader(
+  rawEmail: string,
+  opts: { newFrom: string; replyTo: string },
+): string {
+  const safeNewFrom = opts.newFrom.replace(/[\r\n]/g, "").trim();
+  const safeReplyTo = sanitizeHeaderValue(opts.replyTo);
+
+  const separatorMatch = /\r?\n\r?\n/.exec(rawEmail);
+  const headerSection = separatorMatch ? rawEmail.slice(0, separatorMatch.index) : rawEmail;
+  const bodySection = separatorMatch
+    ? rawEmail.slice(separatorMatch.index + separatorMatch[0].length)
+    : null;
+
+  // Group folded continuation lines (starting with SP or HTAB) with their parent header
+  const rawLines = headerSection.split(/\r?\n/);
+  const logicalHeaders: string[] = [];
+  for (const line of rawLines) {
+    if (/^[ \t]/.test(line) && logicalHeaders.length > 0) {
+      logicalHeaders[logicalHeaders.length - 1] += `\r\n${line}`;
+    } else {
+      logicalHeaders.push(line);
     }
   }
 
-  logger.info("ReplyHandler complete");
-};
+  const replacementBlock = [
+    `From: ${safeNewFrom}`,
+    `Reply-To: ${safeReplyTo}`,
+    `X-Original-From: ${safeReplyTo}`,
+  ];
 
-function rewriteFromHeader(rawEmail: string, opts: { newFrom: string; replyTo: string }): string {
-  // Replace From: header with the verified sender and add Reply-To for the original sender
-  const result = rawEmail.replace(
-    /^From:\s*.+$/im,
-    `From: ${opts.newFrom}\r\nReply-To: ${opts.replyTo}\r\nX-Original-From: ${opts.replyTo}`,
-  );
-  // Remove any existing Reply-To that isn't ours (avoid duplicates)
-  const lines = result.split(/\r?\n/);
-  let seenOurReplyTo = false;
-  const filtered = lines.filter((line) => {
-    if (/^Reply-To:/i.test(line)) {
-      if (!seenOurReplyTo) {
-        seenOurReplyTo = true;
-        return true; // keep our first Reply-To
-      }
-      return false; // drop subsequent Reply-To headers
+  const outHeaders: string[] = [];
+  let replacedFrom = false;
+
+  for (const header of logicalHeaders) {
+    if (/^Reply-To:/i.test(header) || /^X-Original-From:/i.test(header)) {
+      continue;
     }
-    return true;
-  });
-  return filtered.join("\r\n");
+    if (/^From:/i.test(header)) {
+      if (!replacedFrom) {
+        outHeaders.push(...replacementBlock);
+        replacedFrom = true;
+      }
+      continue;
+    }
+    outHeaders.push(header);
+  }
+
+  if (!replacedFrom) {
+    outHeaders.unshift(...replacementBlock);
+  }
+
+  const rewrittenHeaders = outHeaders.join("\r\n");
+  return bodySection !== null ? `${rewrittenHeaders}\r\n\r\n${bodySection}` : rewrittenHeaders;
 }

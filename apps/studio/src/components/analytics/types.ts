@@ -15,7 +15,8 @@ export type FunnelSortField =
   | "openRate"
   | "clicks"
   | "clickRate"
-  | "bounces";
+  | "bounces"
+  | "unsubscribes";
 
 export type LinksSortField = "url" | "clicks" | "uniqueSubscribers";
 

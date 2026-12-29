@@ -76,7 +76,6 @@ export class LambdasConstruct extends Construct {
       EVENTS_TABLE_NAME: props.eventsTable.tableName,
       TEMPLATE_BUCKET: props.templateBucket.bucketName,
       SES_CONFIG_SET: props.sesConfigSetName,
-      UNSUBSCRIBE_SECRET: props.unsubscribeSecret,
       EVENT_BUS_NAME: props.eventBusName ?? "",
       ...(props.dataTtlDays !== undefined ? { DATA_TTL_DAYS: String(props.dataTtlDays) } : {}),
     };
@@ -88,7 +87,10 @@ export class LambdasConstruct extends Construct {
       runtime: lambda.Runtime.NODEJS_22_X,
       memorySize: 256,
       timeout: cdk.Duration.seconds(30),
-      environment: commonEnv,
+      environment: {
+        ...commonEnv,
+        UNSUBSCRIBE_SECRET: props.unsubscribeSecret,
+      },
       bundling: commonBundling,
     });
 
@@ -125,18 +127,16 @@ export class LambdasConstruct extends Construct {
       runtime: lambda.Runtime.NODEJS_22_X,
       memorySize: 128,
       timeout: cdk.Duration.seconds(10),
-      environment: commonEnv,
+      environment: {
+        ...commonEnv,
+        EVENTS_TABLE_NAME: props.eventsTable.tableName,
+        UNSUBSCRIBE_SECRET: props.unsubscribeSecret,
+      },
       bundling: commonBundling,
     });
 
     props.table.grantReadWriteData(this.unsubscribeFn);
-    // ses:PutSuppressedDestination does not support resource-level permissions - * is required
-    this.unsubscribeFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["ses:PutSuppressedDestination"],
-        resources: ["*"],
-      }),
-    );
+    props.eventsTable.grantWriteData(this.unsubscribeFn);
 
     const fnUrl = this.unsubscribeFn.addFunctionUrl({
       authType: lambda.FunctionUrlAuthType.NONE,
@@ -242,6 +242,7 @@ export class LambdasConstruct extends Construct {
       new lambdaEventSources.SqsEventSource(this.broadcastQueue, {
         batchSize: 1,
         maxConcurrency: props.broadcastMaxConcurrency ?? 10,
+        reportBatchItemFailures: true,
       }),
     );
 

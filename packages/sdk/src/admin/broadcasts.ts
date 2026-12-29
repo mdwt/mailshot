@@ -52,6 +52,8 @@ const COUNTER_FIELDS = [
   "clickCount",
   "bounceCount",
   "complaintCount",
+  "replyCount",
+  "unsubscribeCount",
 ] as const;
 
 function emptyCounters(): SequenceStatsCounters {
@@ -61,6 +63,8 @@ function emptyCounters(): SequenceStatsCounters {
     clickCount: 0,
     bounceCount: 0,
     complaintCount: 0,
+    replyCount: 0,
+    unsubscribeCount: 0,
   };
 }
 
@@ -239,23 +243,34 @@ export class BroadcastsService {
   }
 
   async get(broadcastId: string): Promise<BroadcastWithStats | null> {
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.tableName,
-        KeyConditionExpression: "PK = :pk",
-        FilterExpression: "broadcastId = :bid",
-        ExpressionAttributeValues: marshall({
-          ":pk": BROADCAST_PK,
-          ":bid": broadcastId,
-        }),
-        ScanIndexForward: false,
-        Limit: 100,
-      }),
-    );
+    let record: BroadcastRecord | null = null;
+    let lastKey: Record<string, AttributeValue> | undefined;
 
-    const items = (result.Items ?? []).map((i) => unmarshall(i) as BroadcastRecord);
-    if (items.length === 0) return null;
-    const record = items[0];
+    do {
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.tableName,
+          KeyConditionExpression: "PK = :pk",
+          FilterExpression: "broadcastId = :bid",
+          ExpressionAttributeValues: marshall({
+            ":pk": BROADCAST_PK,
+            ":bid": broadcastId,
+          }),
+          ScanIndexForward: false,
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      const items = (result.Items ?? []).map((i) => unmarshall(i) as BroadcastRecord);
+      if (items.length > 0) {
+        record = items[0];
+        break;
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey);
+
+    if (!record) return null;
 
     const countersRes = await this.dynamo.send(
       new GetItemCommand({
@@ -270,17 +285,30 @@ export class BroadcastsService {
   }
 
   async list(limit: number = 50): Promise<BroadcastWithStats[]> {
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.tableName,
-        KeyConditionExpression: "PK = :pk",
-        ExpressionAttributeValues: marshall({ ":pk": BROADCAST_PK }),
-        ScanIndexForward: false,
-        Limit: Math.min(limit, 100),
-      }),
-    );
+    const records: BroadcastRecord[] = [];
+    let lastKey: Record<string, AttributeValue> | undefined;
 
-    const records = (result.Items ?? []).map((i) => unmarshall(i) as BroadcastRecord);
+    do {
+      const remaining = limit - records.length;
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.tableName,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: marshall({ ":pk": BROADCAST_PK }),
+          ScanIndexForward: false,
+          Limit: Math.min(remaining, 100),
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      for (const item of result.Items ?? []) {
+        records.push(unmarshall(item) as BroadcastRecord);
+        if (records.length >= limit) break;
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey && records.length < limit);
+
     if (records.length === 0) return [];
 
     const broadcastIds = records.map((r) => r.broadcastId).filter(Boolean);

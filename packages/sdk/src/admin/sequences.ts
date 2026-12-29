@@ -75,6 +75,8 @@ function emptyCounters(): SequenceStatsCounters {
     clickCount: 0,
     bounceCount: 0,
     complaintCount: 0,
+    replyCount: 0,
+    unsubscribeCount: 0,
   };
 }
 
@@ -332,6 +334,8 @@ export class SequencesService {
             clickCount: Number(item.clickCount ?? 0),
             bounceCount: Number(item.bounceCount ?? 0),
             complaintCount: Number(item.complaintCount ?? 0),
+            replyCount: Number(item.replyCount ?? 0),
+            unsubscribeCount: Number(item.unsubscribeCount ?? 0),
           });
         }
       }

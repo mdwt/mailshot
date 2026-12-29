@@ -93,6 +93,8 @@ function ThresholdRow({ metric }: { metric: ThresholdMetricConfig }) {
 export function ReputationPanel({ stats, days, isFiltered }: ReputationPanelProps) {
   const bounceRate = stats?.bounceRate ?? 0;
   const complaintRate = stats?.complaintRate ?? 0;
+  const unsubscribeRate = stats?.unsubscribeRate ?? 0;
+  const unsubscribeCount = stats?.unsubscribes ?? stats?.counts.unsubscribe ?? 0;
 
   const overallTone: BadgeTone =
     bounceRate >= 0.05 || complaintRate >= 0.001
@@ -154,6 +156,18 @@ export function ReputationPanel({ stats, days, isFiltered }: ReputationPanelProp
           {metrics.map((metric) => (
             <ThresholdRow key={metric.label} metric={metric} />
           ))}
+          <div className="flex items-center justify-between gap-2 pt-4">
+            <div className="flex flex-col gap-0.5">
+              <p className="text-sm font-medium text-content-primary">Unsubscribe rate</p>
+              <p className="text-xs text-content-tertiary tabular-nums">
+                {formatNumber(unsubscribeCount)}{" "}
+                {unsubscribeCount === 1 ? "unsubscribe" : "unsubscribes"} in {days}d
+              </p>
+            </div>
+            <p className="text-base font-semibold text-content-primary tabular-nums">
+              {stats ? formatPercent(unsubscribeRate, { isRatio: true, decimals: 2 }) : "—"}
+            </p>
+          </div>
         </div>
       </div>
     </section>

@@ -321,4 +321,48 @@ describe("broadcast handler", () => {
     expect(mockMarkScheduledBroadcastSent).toHaveBeenCalledWith("TestTable", "scheduled-empty", 0);
     expect(mockWriteBroadcastRecord).not.toHaveBeenCalled();
   });
+
+  it("retries failed SQS SendMessageBatch entries and succeeds when retry clears", async () => {
+    mockScanActiveSubscribers.mockResolvedValueOnce([
+      { email: "a@example.com", firstName: "A", unsubscribed: false, suppressed: false },
+      { email: "b@example.com", firstName: "B", unsubscribed: false, suppressed: false },
+    ]);
+    mockSqsSend
+      .mockResolvedValueOnce({
+        Failed: [{ Id: "1", Code: "InternalError", Message: "Temporary", SenderFault: false }],
+      })
+      .mockResolvedValueOnce({ Failed: [] });
+
+    const result = await handler({
+      broadcastId: "retry-ok",
+      templateKey: "broadcasts/retry",
+      subject: "Retry",
+      sender: TEST_SENDER,
+    });
+
+    expect(result.audienceSize).toBe(2);
+    expect(mockSqsSend).toHaveBeenCalledTimes(2);
+    expect(mockSqsSend.mock.calls[1][0].input.Entries).toHaveLength(1);
+    expect(mockSqsSend.mock.calls[1][0].input.Entries[0].Id).toBe("1");
+  });
+
+  it("throws when SQS SendMessageBatch entries still fail after max retries", async () => {
+    mockScanActiveSubscribers.mockResolvedValueOnce([
+      { email: "a@example.com", firstName: "A", unsubscribed: false, suppressed: false },
+    ]);
+    mockSqsSend.mockResolvedValue({
+      Failed: [{ Id: "0", Code: "ServiceUnavailable", Message: "Down", SenderFault: false }],
+    });
+
+    await expect(
+      handler({
+        broadcastId: "retry-fail",
+        templateKey: "broadcasts/retry",
+        subject: "Retry",
+        sender: TEST_SENDER,
+      }),
+    ).rejects.toThrow("Failed to enqueue 1 broadcast message(s) after 3 retries");
+    expect(mockSqsSend).toHaveBeenCalledTimes(4);
+    expect(mockWriteBroadcastRecord).not.toHaveBeenCalled();
+  });
 });

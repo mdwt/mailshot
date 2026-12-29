@@ -1,4 +1,23 @@
-import { resolveDisplayNames } from "../display-names.js";
+import { vi } from "vitest";
+
+const mockSend = vi.fn();
+vi.mock("@aws-sdk/client-s3", () => ({
+  S3Client: class {
+    send = mockSend;
+  },
+  GetObjectCommand: class {
+    input: unknown;
+    constructor(input: unknown) {
+      this.input = input;
+    }
+  },
+}));
+
+const { resolveDisplayNames } = await import("../display-names.js");
+
+beforeEach(() => {
+  mockSend.mockReset();
+});
 
 describe("resolveDisplayNames", () => {
   const displayNameMap = {
@@ -48,5 +67,51 @@ describe("resolveDisplayNames", () => {
   it("handles empty inputs", () => {
     expect(resolveDisplayNames({}, {})).toEqual({});
     expect(resolveDisplayNames(displayNameMap, {})).toEqual({});
+  });
+});
+
+describe("loadDisplayNames", () => {
+  it("treats NoSuchKey as missing optional file without warning", async () => {
+    vi.resetModules();
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    mockSend.mockRejectedValueOnce(Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey" }));
+
+    try {
+      const { loadDisplayNames } = await import("../display-names.js");
+      const result = await loadDisplayNames("my-bucket");
+      expect(result).toEqual({});
+      const combined = [...stdoutSpy.mock.calls, ...stderrSpy.mock.calls]
+        .map((c) => String(c[0]))
+        .join("\n");
+      expect(combined).not.toContain('"level":"WARN"');
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it("logs a warning with errorName and errorMessage on unexpected S3 errors", async () => {
+    vi.resetModules();
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    mockSend.mockRejectedValueOnce(
+      Object.assign(new Error("Access Denied"), { name: "AccessDenied" }),
+    );
+
+    try {
+      const { loadDisplayNames } = await import("../display-names.js");
+      const result = await loadDisplayNames("my-bucket");
+      expect(result).toEqual({});
+      const combined = [...stdoutSpy.mock.calls, ...stderrSpy.mock.calls]
+        .map((c) => String(c[0]))
+        .join("\n");
+      expect(combined).toContain('"level":"WARN"');
+      expect(combined).toContain('"errorName":"AccessDenied"');
+      expect(combined).toContain('"errorMessage":"Access Denied"');
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Liquid } from "liquidjs";
 import { TEMPLATE_CACHE_TTL_MS, htmlToPlainText } from "@mailshot/shared";
-import { createLogger } from "./logger.js";
+import { createLogger, extractErrorFields } from "./logger.js";
 
 const logger = createLogger("template-renderer");
 const s3 = new S3Client({});
@@ -74,7 +74,7 @@ async function fetchOptionalTextTemplate(
     }
     logger.warn("Failed to fetch optional text template; using HTML fallback", {
       templateKey,
-      error: err instanceof Error ? err.message : String(err),
+      ...extractErrorFields(err),
     });
     return null;
   }
@@ -102,7 +102,7 @@ export async function renderTemplateBundle(
   templateKey: string,
   context: RenderContext,
 ): Promise<RenderedTemplateBundle> {
-  logger.info("Rendering template bundle", { templateKey, email: context.email });
+  logger.debug("Rendering template bundle", { templateKey, email: context.email });
   const [htmlTemplate, textTemplate] = await Promise.all([
     fetchTemplate(bucket, templateKey),
     fetchOptionalTextTemplate(bucket, templateKey),
@@ -125,7 +125,7 @@ export async function renderTemplate(
   templateKey: string,
   context: RenderContext,
 ): Promise<string> {
-  logger.info("Rendering template", { templateKey, email: context.email });
+  logger.debug("Rendering template", { templateKey, email: context.email });
   const html = await fetchTemplate(bucket, templateKey);
   const rendered = await liquid.parseAndRender(html, context);
   logger.debug("Template rendered", { templateKey, outputLength: rendered.length });

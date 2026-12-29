@@ -111,6 +111,17 @@ describe("sendEmail", () => {
     expect(body.Text).toEqual({ Data: "Hello plain text", Charset: "UTF-8" });
   });
 
+  it("omits List-Unsubscribe headers when unsubscribeUrl is empty", async () => {
+    mockSend.mockResolvedValueOnce({ MessageId: "msg-1" });
+
+    await sendEmail({ ...defaultParams, unsubscribeUrl: "" });
+
+    const cmd = mockSend.mock.calls[0][0];
+    const headers = cmd.input.Content.Simple.Headers;
+    expect(headers).not.toContainEqual(expect.objectContaining({ Name: "List-Unsubscribe" }));
+    expect(headers).not.toContainEqual(expect.objectContaining({ Name: "List-Unsubscribe-Post" }));
+  });
+
   it("uses the configuration set name", async () => {
     mockSend.mockResolvedValueOnce({ MessageId: "msg-1" });
 

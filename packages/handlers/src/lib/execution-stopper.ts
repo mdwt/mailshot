@@ -1,6 +1,7 @@
 import { SFNClient, StopExecutionCommand } from "@aws-sdk/client-sfn";
+import { normalizeEmail } from "@mailshot/shared";
 import { getExecution, getAllExecutions, deleteExecution } from "./dynamo-client.js";
-import { createLogger } from "./logger.js";
+import { createLogger, extractErrorFields } from "./logger.js";
 
 const logger = createLogger("execution-stopper");
 const sfn = new SFNClient({});
@@ -10,9 +11,10 @@ export async function stopSequenceExecution(
   email: string,
   sequenceId: string,
 ): Promise<boolean> {
-  const exec = await getExecution(tableName, email, sequenceId);
+  const normalized = normalizeEmail(email);
+  const exec = await getExecution(tableName, normalized, sequenceId);
   if (!exec) {
-    logger.info("No active execution found for sequence", { email, sequenceId });
+    logger.debug("No active execution found for sequence", { email: normalized, sequenceId });
     return false;
   }
 
@@ -23,21 +25,21 @@ export async function stopSequenceExecution(
         cause: "Exit event received",
       }),
     );
-    logger.info("Stopped execution for exit event", {
-      email,
+    logger.debug("Stopped execution for exit event", {
+      email: normalized,
       sequenceId,
       executionArn: exec.executionArn,
     });
   } catch (err) {
     logger.warn("Failed to stop execution (may already be stopped)", {
-      email,
+      email: normalized,
       sequenceId,
       executionArn: exec.executionArn,
-      error: err instanceof Error ? err.message : String(err),
+      ...extractErrorFields(err),
     });
   }
 
-  await deleteExecution(tableName, email, sequenceId);
+  await deleteExecution(tableName, normalized, sequenceId);
   return true;
 }
 
@@ -46,10 +48,11 @@ export async function stopAllExecutions(
   email: string,
   skipTransactional: boolean,
 ): Promise<void> {
-  const all = await getAllExecutions(tableName, email);
+  const normalized = normalizeEmail(email);
+  const all = await getAllExecutions(tableName, normalized);
   const executions = skipTransactional ? all.filter((e) => !e.transactional) : all;
-  logger.info("Stopping executions for subscriber", {
-    email,
+  logger.debug("Stopping executions for subscriber", {
+    email: normalized,
     skipTransactional,
     candidateCount: all.length,
     stoppingCount: executions.length,
@@ -64,20 +67,20 @@ export async function stopAllExecutions(
             cause: "Subscriber unsubscribed or suppressed",
           }),
         );
-        logger.info("Stopped execution", {
-          email,
+        logger.debug("Stopped execution", {
+          email: normalized,
           sequenceId: exec.sequenceId,
           executionArn: exec.executionArn,
         });
       } catch (err) {
         logger.warn("Failed to stop execution (may already be stopped)", {
-          email,
+          email: normalized,
           sequenceId: exec.sequenceId,
           executionArn: exec.executionArn,
-          error: err instanceof Error ? err.message : String(err),
+          ...extractErrorFields(err),
         });
       }
-      await deleteExecution(tableName, email, exec.sequenceId);
+      await deleteExecution(tableName, normalized, exec.sequenceId);
     }),
   );
 }

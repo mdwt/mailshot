@@ -12,6 +12,7 @@ const VALID_EVENT_TYPES = new Set<EmailEventType>([
   "bounce",
   "complaint",
   "reply",
+  "unsubscribe",
 ]);
 
 function decodeEmailParam(rawEmail: string): string {

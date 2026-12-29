@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { type LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
-import { subscriberPK, PROFILE_SK, TAG_PK_PREFIX, tagPK } from "@mailshot/shared";
+import { normalizeEmail, subscriberPK, PROFILE_SK, TAG_PK_PREFIX, tagPK } from "@mailshot/shared";
 import type { TagsAction, TagsInput, TagsResult } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
 
@@ -27,7 +27,7 @@ export class TagsService {
 
   /** Mutate tags via TagsFn Lambda (canonical write path). */
   async mutate(email: string, action: TagsAction, tags: string[]): Promise<TagsResult> {
-    const payload: TagsInput = { email, action, tags };
+    const payload: TagsInput = { email: normalizeEmail(email), action, tags };
     const res = await this.lambda.send(
       new InvokeCommand({
         FunctionName: this.config.tagsFnName,
@@ -49,7 +49,8 @@ export class TagsService {
 
   /** Direct DynamoDB tag sync fallback (useful when updating tags offline/batch). */
   async syncDirect(email: string, desiredTags: string[]): Promise<string[]> {
-    const pk = subscriberPK(email);
+    const normalizedEmail = normalizeEmail(email);
+    const pk = subscriberPK(normalizedEmail);
     const existingRes = await this.dynamo.send(
       new GetItemCommand({
         TableName: this.config.tableName,
@@ -71,7 +72,7 @@ export class TagsService {
       await this.dynamo.send(
         new PutItemCommand({
           TableName: this.config.tableName,
-          Item: marshall({ PK: tagPK(tag), SK: pk, email, taggedAt: now }),
+          Item: marshall({ PK: tagPK(tag), SK: pk, email: normalizedEmail, taggedAt: now }),
         }),
       );
     }
