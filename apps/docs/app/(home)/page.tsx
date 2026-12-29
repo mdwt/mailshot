@@ -20,18 +20,13 @@ export default function HomePage() {
 
         <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <div className="text-center">
-            <p className="mx-auto inline-flex items-center rounded-full bg-blue-50 px-3.5 py-1 text-sm font-medium text-blue-700 ring-1 ring-inset ring-blue-100 sm:text-xs">
-              MIT Licensed — Open-source AWS email platform
-            </p>
-
-            <h1 className="mx-auto mt-6 max-w-[26ch] text-4xl font-semibold tracking-[-0.03em] text-balance text-zinc-900 sm:text-5xl lg:text-[3.5rem]/[1.06]">
-              Email infrastructure and AI studio in your own AWS account.
+            <h1 className="mx-auto max-w-[22ch] text-4xl font-semibold tracking-[-0.03em] text-balance text-zinc-900 sm:text-5xl lg:text-[3.5rem]/[1.06]">
+              Email infrastructure and AI studio for AWS.
             </h1>
 
-            <p className="mx-auto mt-6 max-w-[54ch] text-base/7 text-pretty text-zinc-600 sm:text-lg/8">
-              Design emails with AI and <span className="tabular-nums">56</span> React Email blocks,
-              automate workflows on Step Functions, schedule broadcasts, and inspect every
-              subscriber — without monthly per-contact SaaS fees.
+            <p className="mx-auto mt-5 max-w-[46ch] text-base/7 text-pretty text-zinc-600 sm:text-lg/8">
+              Generate emails with AI, automate workflows on Step Functions, and own every
+              subscriber in your AWS account.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
