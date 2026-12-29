@@ -1,0 +1,45 @@
+{
+  "name": "@mailshot/ai",
+  "version": "1.9.0",
+  "description": "Ports & Adapters GenAI layer for Mailshot supporting Anthropic, AWS Bedrock, OpenAI, Google Gemini, and OpenAI-compatible providers",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mdwt/mailshot.git",
+    "directory": "packages/ai"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@ai-sdk/amazon-bedrock": "latest",
+    "@ai-sdk/anthropic": "latest",
+    "@ai-sdk/google": "latest",
+    "@ai-sdk/openai": "latest",
+    "@ai-sdk/openai-compatible": "latest",
+    "@aws-sdk/credential-providers": "^3.1009.0",
+    "@json-render/core": "latest",
+    "@mailshot/email-components": "workspace:*",
+    "@mailshot/shared": "workspace:*",
+    "ai": "latest",
+    "zod": "^3.25.67"
+  }
+}
