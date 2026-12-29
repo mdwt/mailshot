@@ -1,23 +1,88 @@
 import type { Metadata } from "next";
 import defaultMdxComponents from "fumadocs-ui/mdx";
-import { DocsPage, DocsBody, DocsDescription, DocsTitle } from "fumadocs-ui/page";
+import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import { notFound } from "next/navigation";
 import { source } from "@/lib/source";
+
+const baseUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://mailshot.dev";
 
 export default async function Page(props: { params: Promise<{ slug?: string[] }> }) {
   const params = await props.params;
   const page = source.getPage(params.slug);
   if (!page) notFound();
 
-  // fumadocs-mdx injects body/toc at runtime but types don't reflect it
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { body: MDX, toc, full } = page.data as Record<string, any>;
+  const { body: MDX, toc } = await page.data.load();
+  const title = page.data.title ?? "Documentation";
+  const description =
+    page.data.description ??
+    "Mailshot documentation for open-source serverless email infrastructure and AI studio on AWS.";
+  const url = `${baseUrl}${page.url}`;
+
+  const breadcrumbItems = [
+    {
+      "@type": "ListItem",
+      position: 1,
+      name: "Home",
+      item: baseUrl,
+    },
+    {
+      "@type": "ListItem",
+      position: 2,
+      name: "Docs",
+      item: `${baseUrl}/docs`,
+    },
+    ...(page.url !== "/docs"
+      ? [
+          {
+            "@type": "ListItem",
+            position: 3,
+            name: title,
+            item: url,
+          },
+        ]
+      : []),
+  ];
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": `${url}#article`,
+        headline: title,
+        description,
+        url,
+        inLanguage: "en-US",
+        isPartOf: { "@id": `${baseUrl}#website` },
+        author: { "@id": `${baseUrl}#organization` },
+        publisher: { "@id": `${baseUrl}#organization` },
+        about: { "@id": `${baseUrl}#app` },
+        mainEntityOfPage: {
+          "@type": "WebPage",
+          "@id": url,
+        },
+      },
+      {
+        "@type": "BreadcrumbList",
+        "@id": `${url}#breadcrumb`,
+        itemListElement: breadcrumbItems,
+      },
+    ],
+  };
 
   return (
-    <DocsPage toc={toc} full={full}>
-      <DocsTitle>{page.data.title}</DocsTitle>
+    <DocsPage toc={toc} full={page.data.full}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+        }}
+      />
+      <DocsTitle>{title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
-      <DocsBody>{MDX ? <MDX components={{ ...defaultMdxComponents }} /> : null}</DocsBody>
+      <DocsBody>
+        <MDX components={{ ...defaultMdxComponents }} />
+      </DocsBody>
     </DocsPage>
   );
 }
@@ -26,8 +91,6 @@ export async function generateStaticParams() {
   return source.generateParams();
 }
 
-const baseUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://mailshot.dev";
-
 export async function generateMetadata(props: {
   params: Promise<{ slug?: string[] }>;
 }): Promise<Metadata> {
@@ -35,28 +98,35 @@ export async function generateMetadata(props: {
   const page = source.getPage(params.slug);
   if (!page) notFound();
 
+  const title = page.data.title ?? "Documentation";
+  const description =
+    page.data.description ??
+    "Mailshot documentation for open-source serverless email infrastructure and AI studio on AWS.";
   const url = `${baseUrl}${page.url}`;
 
   return {
-    title: page.data.title,
-    description: page.data.description,
+    title,
+    description,
     alternates: { canonical: url },
     openGraph: {
-      title: page.data.title,
-      description: page.data.description,
+      title: `${title} | Mailshot`,
+      description,
       url,
       type: "article",
+      siteName: "Mailshot",
       images: [
         {
           url: "/og-image.png",
-          alt: `${page.data.title} | mailshot`,
+          width: 1200,
+          height: 630,
+          alt: `${title} | Mailshot`,
         },
       ],
     },
     twitter: {
       card: "summary_large_image",
-      title: page.data.title,
-      description: page.data.description,
+      title: `${title} | Mailshot`,
+      description,
       images: ["/og-image.png"],
     },
   };

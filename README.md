@@ -1,81 +1,91 @@
-<div align="center"><img width="800"  alt="mailshot banner" src="https://github.com/user-attachments/assets/cc20b75f-68b0-49d7-a3e5-43f187e9244b" />
+<div align="center">
+  <img width="920" alt="Mailshot — Open-source email infrastructure and AI studio on AWS" src="./assets/github-banner.png" />
 
   <p align="center">
-    <img src="https://img.shields.io/badge/AWS-Step%20Functions-FF9900?logo=amazonaws&logoColor=white&style=for-the-badge" />
-    <img src="https://img.shields.io/badge/AWS-SES-FF9900?logo=amazonaws&logoColor=white&style=for-the-badge" />
-    <img src="https://img.shields.io/badge/Database-DynamoDB-4053D6?logo=amazon-dynamodb&logoColor=white&style=for-the-badge" />
-    <img src="https://img.shields.io/badge/Claude-MCP-D97757?logo=anthropic&logoColor=white&style=for-the-badge" />
+    <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-f4f4f5?style=flat-square&labelColor=e4e4e7&color=f4f4f5&logoColor=18181b" /></a>
+    <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-f4f4f5?style=flat-square&labelColor=e4e4e7" />
+    <img alt="AWS CDK & SES" src="https://img.shields.io/badge/AWS-CDK%20%26%20SES-f4f4f5?style=flat-square&labelColor=e4e4e7" />
+    <img alt="Next.js 16 Studio" src="https://img.shields.io/badge/Studio-Next.js%2016-f4f4f5?style=flat-square&labelColor=e4e4e7" />
+    <a href="https://mailshot.dev"><img alt="Docs" src="https://img.shields.io/badge/docs-mailshot.dev-18181b?style=flat-square&labelColor=e4e4e7" /></a>
   </p>
 
-<strong>Open-source serverless email sequences on AWS, managed entirely through Claude Code. [mailshot.dev](https://mailshot.dev/)</strong>
-
+  <p><strong>Open-source serverless email platform &amp; AI design studio on AWS.</strong><br />Your AWS account, your data, zero per-subscriber SaaS tax — <a href="https://mailshot.dev">mailshot.dev</a></p>
 </div>
 
 ---
 
-## What is mailshot?
+## What is Mailshot?
 
-mailshot is a serverless email sequencing framework built on AWS. It handles event-triggered sequences like onboarding drips
-and evergreen mailers, all serverless and managed by AI.
+Mailshot is an open-source serverless email platform built on AWS. It runs automated multi-step sequences, one-off and scheduled broadcasts, and transactional emails directly inside your own AWS account using EventBridge, EventBridge Scheduler, Step Functions, SQS, Lambda, DynamoDB, S3, and SES.
 
-Designing sequences, deploying infrastructure, managing subscribers, checking engagement. All of it through conversation.
+Operate the same AWS stack in whichever way fits your workflow:
 
-You describe what you want, Claude Code generates the sequence config, the templates, validates everything, and deploys it to your AWS account.
+- **Mailshot Studio (`@mailshot/studio`)** — Next.js 16 visual dashboard & AI Email Design Studio. Run locally (`pnpm studio`) against your repo or deploy to Vercel (`STUDIO_MODE=cloud`) for shared team access.
+- **TypeScript SDK & code-first infra (`@mailshot/sdk`, `@mailshot/cdk`)** — Version sequence definitions in Git (`sequence.config.ts`), deploy with AWS CDK, publish app events with `@mailshot/sdk`, and automate operations with `@mailshot/sdk/admin`.
+- **Claude Code & MCP (`@mailshot/mcp`, `@mailshot/skills`)** — 25 MCP tools backed by `@mailshot/sdk/admin` plus 8 workflow skills for generating sequences, previewing live templates, scheduling broadcasts, and deploying from your terminal.
 
+## Highlights
+
+- **AI Email Design Studio** — Conversational template designer (`assistant-ui`) with drag-and-drop/paste image & GIF attachments, voice input, live desktop/mobile preview, live DynamoDB subscriber LiquidJS preview, brand theme tokens, and SES test sends.
+- **56 React Email blocks & 6 starter presets (`@mailshot/email-components`)** — 46 custom Mailshot blocks across 8 categories (Headers, Heroes, Editorial, Media/Galleries/Bento, Newsletters, Conversion/Transactional, Footers, Layout) + 10 standard React Email primitives, plus full bring-your-own HTML, MJML, or Maizzle support.
+- **Ports & Adapters multi-provider AI (`@mailshot/ai`)** — Use **Anthropic**, **AWS Bedrock**, **OpenAI**, **Google Gemini**, or any **OpenAI-compatible** endpoint (Ollama, LiteLLM, OpenRouter, Vercel AI Gateway) via `AI_PROVIDER` and switch models at runtime.
+- **Visual workflow canvas & code-first sequences** — Define `send`, `wait`, `choice`, `condition`, and `exitOn` flows in TypeScript and inspect live graphs, active subscribers, and failed executions in Studio.
+- **Scheduled & throttled broadcasts** — Filter audiences by tags (AND logic) and profile attributes, dry-run audience counts, send immediately via SQS with a concurrency guard (`BROADCAST_MAX_CONCURRENCY`), or schedule future UTC sends via AWS EventBridge Scheduler (`SCHEDULER_ROLE_ARN`).
+- **Subscriber profiles & deliverability** — Server-paginated subscriber directory, dedicated `/subscribers/[email]` profiles (attributes, tags, active executions, send log, engagement timeline), automatic plain-text fallback on every email, HMAC one-click unsubscribe, and bounce/complaint suppression.
+
+## Quickstart
+
+```bash
+npx create-mailshot my-project
+cd my-project
+cp .env.example .env      # Add your AWS stack settings (and optional AI provider key)
+pnpm studio               # Launch Mailshot Studio on http://localhost:3333
 ```
-You:  "Create a 3-part re-engagement sequence for users inactive for 30 days."
-      Claude generates sequence config, email templates, and build files.
 
-You:  "Preview the day-3 email for user@example.com"
-      Claude renders the template with live subscriber data from DynamoDB.
+Prefer terminal workflows with Claude Code? Run `claude` inside `my-project` and use `/setup-env`, `/create-sequence`, and `/deploy` (or deploy directly via `pnpm build && pnpm synth && pnpm cdk:deploy`).
 
-You:  "What are the open rates for the welcome sequence this week?"
-      Claude queries the engagement table and reports back.
+See the full walkthrough at [mailshot.dev/docs/quickstart](https://mailshot.dev/docs/quickstart).
 
-You:  "Deploy"
-      Claude validates, builds, and deploys to AWS.
-```
+## Cost model
 
-## Why?
+Everything runs on pay-per-use AWS serverless primitives — no idle servers and no per-contact SaaS tiers. SES charges $0.10 per 1,000 emails; Step Functions, Lambda, DynamoDB, SQS, EventBridge Scheduler, and S3 cost pennies at low-to-medium volume.
 
-Cost, convenience and effeciency.
-
-- Email platforms charge $30 to $300/month based on subscriber count for infrastructure that costs a few dollars to run.
-- Configuring sequences on platforms means clicking through dated UIs, dragging blocks around, navigating dashboards built ten years ago.
-- You're already using AI to write email copy, design templates, and plan sequences, it makes sense to have the entire workflow in one place.
-
-Costs are low, you only pay for a few lambda executions and SES sends - i.e. $5/month at 1,000 subscribers. SES charges $0.10 per 1,000 emails. DynamoDB, Lambda, and Step Functions costs are negligible at that scale. Pay-per-use only.
-
-| Subscribers | mailshot | Typical email platform |
-| ----------- | -------- | ---------------------- |
-| 1,000       | ~$5/mo   | $30 to $40/mo          |
-| 5,000       | ~$8/mo   | $75 to $100/mo         |
-| 10,000      | ~$12/mo  | $110 to $140/mo        |
-| 25,000      | ~$20/mo  | $200 to $270/mo        |
+| Subscribers | Mailshot (est. AWS) | Typical email SaaS |
+| ----------- | ------------------- | ------------------ |
+| 1,000       | ~$5/mo              | $30–$40/mo         |
+| 5,000       | ~$8/mo              | $75–$100/mo        |
+| 10,000      | ~$12/mo             | $110–$140/mo       |
+| 25,000      | ~$20/mo             | $200–$270/mo       |
 
 ## Architecture
 
 ```
-Your App → EventBridge → Step Functions → Lambda → SES → Recipient
-                                            ↓
-                                    S3 (templates)
-                                    DynamoDB (state)
+Your App (@mailshot/sdk)              Mailshot Studio / @mailshot/mcp
+  │  publishes events                   │  control plane (@mailshot/sdk/admin)
+  ▼                                     ▼
+EventBridge ──→ Step Functions ──→ SendEmailFn ──→ SES (HTML + plain-text fallback)
+  │                                  │    ▲
+  └─ BroadcastFn ──→ SQS Queue ──────┘    │
+     ▲               (maxConcurrency)     S3 (.html + optional .txt)
+     │                                    DynamoDB (state + engagement events)
+EventBridge Scheduler
+(scheduled broadcasts)
 ```
 
-| Service                   | What it does                                                                                                    |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| **EventBridge**           | Receives events from your app, routes them to sequences or single sends                                         |
-| **EventBridge Scheduler** | Fires one-time scheduled broadcasts at a future timestamp                                                       |
-| **Step Functions**        | Orchestrates multi-step sequences: sends, delays, branches, conditions                                          |
-| **SQS**                   | Buffers broadcast fan-out with a configurable concurrency guard (`BROADCAST_MAX_CONCURRENCY`)                   |
-| **Lambda**                | Serverless handlers: send email (with plain-text fallback), conditions, tags, broadcasts, bounces, engagement   |
-| **DynamoDB**              | Two tables: subscriber state (profiles, executions, send log) and engagement events (opens, clicks, deliveries) |
-| **S3**                    | Stores rendered HTML templates                                                                                  |
-| **SES**                   | Sends the emails (HTML + auto-generated plain-text fallback), tracks opens and clicks                           |
+| Service                   | Role                                                                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **EventBridge**           | Custom bus receiving app events; routes to Step Functions, `SendEmailFn`, `SubscribeFn`, and `SequenceExitFn`                                                                        |
+| **EventBridge Scheduler** | Fires one-time scheduled broadcasts at a future UTC timestamp via `BroadcastSchedulerRole`                                                                                           |
+| **Step Functions**        | Orchestrates multi-step sequences (`send`, `wait`, `choice`, `condition`)                                                                                                            |
+| **SQS**                   | Buffers broadcast fan-out with a dead-letter queue and configurable concurrency guard (`BROADCAST_MAX_CONCURRENCY`, default `10`)                                                    |
+| **Lambda**                | 9 core functions (`SendEmail`, `CheckCondition`, `Unsubscribe`, `BounceHandler`, `EngagementHandler`, `SequenceExit`, `Subscribe`, `Broadcast`, `Tags`) + conditional `ReplyHandler` |
+| **DynamoDB**              | Two on-demand tables: subscriber state (profiles, tags, executions, send log, broadcasts, stats) and engagement events                                                               |
+| **S3**                    | Stores rendered HTML (and optional `.txt`) templates with 10-minute Lambda memory caching                                                                                            |
+| **SES & SNS**             | Multipart HTML + plain-text delivery, open/click/bounce/complaint tracking, and opt-in inbound reply capture                                                                         |
 
 ## Sequences as code
 
-Describe the sequence you want and Claude Code generates the full config - triggers, steps, delays, branches, and email templates. The output is a structured definition you can read, diff, and review.
+Sequences are plain TypeScript files under `sequences/<id>/sequence.config.ts` that CDK auto-discovers into Step Functions state machines:
 
 ```typescript
 import type { SequenceDefinition } from "@mailshot/shared";
@@ -126,118 +136,48 @@ export default {
 } satisfies SequenceDefinition;
 ```
 
-Templates are HTML files with [LiquidJS](https://liquidjs.com/) for runtime variables. Use whatever you want to produce the HTML - React Email, MJML, Handlebars, raw HTML, a drag-and-drop builder. mailshot doesn't care.
-It stores your `.html` in S3 and renders Liquid placeholders (`{{ firstName }}`, `{{ unsubscribeUrl }}`, conditionals, loops, filters) at send time.
+- Mark a sequence `transactional: true` so onboarding or receipts still reach marketing-unsubscribed contacts (bounce/complaint suppression still applies).
+- Templates use [LiquidJS](https://liquidjs.com/) (`{{ firstName }}`, `{{ unsubscribeUrl }}`, conditionals, loops) in both body and subject lines, and every send automatically includes a clean plain-text fallback.
 
-```html
-<h1>Hey {{ firstName }},</h1>
-<p>Welcome aboard. Here's what to do next...</p>
-<a href="{{ dashboardUrl }}">Go to dashboard</a>
-<a href="{{ unsubscribeUrl }}">Unsubscribe</a>
-```
+## AI provider configuration (`@mailshot/ai`)
 
-The scaffolded project uses React Email (and `@mailshot/email-components`) by default, or you can design templates visually in Mailshot Studio or drop in `.html` files directly. Every email automatically includes a clean plain-text fallback generated from your HTML for better deliverability.
+Configure the AI Email Design Studio in `.env` (or switch providers/models live in Studio):
 
-- **Transactional sequences** — mark a sequence `transactional: true` so onboarding/receipts reach subscribers who opted out of marketing (bounce/complaint suppression still applies).
-- **Scheduled & throttled broadcasts** — send one-off broadcasts immediately or schedule them via EventBridge Scheduler (`SCHEDULER_ROLE_ARN`), with SQS concurrency limiting (`BROADCAST_MAX_CONCURRENCY`) to protect SES send quotas.
+| `AI_PROVIDER`       | Default model                                  | Required env var(s)                               |
+| ------------------- | ---------------------------------------------- | ------------------------------------------------- |
+| `anthropic`         | `claude-sonnet-4-5`                            | `ANTHROPIC_API_KEY`                               |
+| `bedrock`           | `us.anthropic.claude-sonnet-4-5-20250929-v1:0` | `AWS_REGION` (or `AWS_BEDROCK_REGION` / `REGION`) |
+| `openai`            | `gpt-4.1`                                      | `OPENAI_API_KEY`                                  |
+| `google`            | `gemini-2.5-flash`                             | `GOOGLE_GENERATIVE_AI_API_KEY`                    |
+| `openai-compatible` | `anthropic/claude-sonnet-4-5`                  | `AI_BASE_URL` (optional `AI_API_KEY`)             |
 
-## Mailshot Studio
+## Packages & apps
 
-Mailshot includes **Mailshot Studio** (`@mailshot/studio`), a Next.js web dashboard and AI email designer that connects directly to your AWS stack:
-
-- **Local launch**: run `pnpm studio` inside any scaffolded project (uses your `.env` and local AWS credentials)
-- **Cloud deployment**: deploy `@mailshot/studio` to Vercel or any Next.js host for shared team access
-- **AI Email Designer (Ports & Adapters)**: powered by `@mailshot/ai` and `@mailshot/email-components`, supporting **Anthropic**, **AWS Bedrock**, **OpenAI**, **Google Gemini**, and **OpenAI-compatible** endpoints (Ollama, LiteLLM, OpenRouter) via `AI_PROVIDER` and `AI_MODEL`
-
-## Getting started
-
-This repo is the framework source. To start building email sequences with mailshot:
-
-```bash
-npx create-mailshot my-project
-cd my-project
-claude            # Configure, create sequences, and deploy via Claude Code
-pnpm studio       # Launch Mailshot Studio dashboard & AI email designer
-```
-
-That scaffolds a new project with everything wired up - CDK infrastructure, sequence auto-discovery, Mailshot Studio, `@mailshot/sdk`, `@mailshot/email-components`, and Claude Code skills for the full workflow.
-
-## Skills
-
-Scaffolded projects ship with eight Claude Code skills that handle the core workflow. You don't invoke these explicitly - just describe what you want and Claude uses the right one.
-
-| Skill                 | What it does                                                                     | Example prompt                                                   |
-| --------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| **setup-env**         | Discovers AWS resources, writes `.env`, registers the MCP server                 | "Set up my environment"                                          |
-| **create-sequence**   | Generates sequence config, email templates, and render script from a description | "Create a 3-part welcome sequence triggered by customer.created" |
-| **validate-sequence** | Checks config, template references, types, and CDK synthesis                     | "Validate the onboarding sequence"                               |
-| **deploy**            | Validates all sequences, builds everything, deploys to AWS                       | "Deploy"                                                         |
-| **inspect-sequence**  | Shows active subscribers, recent engagement, and recent failures for a sequence  | "Who's in onboarding right now?"                                 |
-| **send-broadcast**    | Sends a one-off broadcast email to filtered subscribers                          | "Send our April update to everyone tagged product-updates"       |
-| **import-sequence**   | Reconstructs `sequence.config.ts` and templates from a deployed sequence on AWS  | "Import the trial-expiring sequence from AWS"                    |
-| **teardown**          | Validates and runs `cdk destroy` to remove the stack                             | "Tear down the dev stack"                                        |
-
-Skills are published as the [`@mailshot/skills`](packages/skills) npm package and refresh automatically on `pnpm install` via a `postinstall` hook in scaffolded projects. Run `pnpm sync-skills` to refresh manually after upgrading. Local edits are overwritten on sync — git is the safety net.
-
-## MCP tools
-
-Once connected, Claude Code has access to:
-
-**Subscribers** get, list, update, delete, unsubscribe, resubscribe
-
-**Engagement** query opens, clicks, deliveries, bounces, complaints per subscriber, per template, or per sequence
-
-**Templates** list, preview with live data, validate Liquid syntax
-
-**Suppression** list suppressed addresses, remove suppressions
-
-**System** failed executions, delivery stats
-
-## Framework structure
-
-This repo contains the framework packages published to npm. User projects created with `npx create-mailshot` depend on these.
-
-```
-packages/
-  shared/            Types, constants, DynamoDB key helpers
-  handlers/          Lambda functions + shared lib modules
-  cdk/               AWS CDK infrastructure
-  sdk/               Official runtime client, plugin helper, and admin control-plane SDK
-  email-components/  React Email + @json-render/react-email component catalog & presets
-  ai/                Ports & Adapters GenAI layer (Anthropic, Bedrock, OpenAI, Gemini, OpenAI-compatible)
-  mcp/               MCP server for Claude Code
-  skills/            Canonical Claude Code skills package
-  create/            CLI scaffolder (npx create-mailshot)
-apps/
-  studio/            Mailshot Studio — Next.js dashboard & AI email designer (@mailshot/studio)
-  docs/              Documentation site (mailshot.dev)
-```
+| Package / App                | Description                                                                                                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@mailshot/shared`           | Shared TypeScript types, DynamoDB key builders, config helpers, and HTML-to-plain-text utility                                                                               |
+| `@mailshot/handlers`         | AWS Lambda runtime handlers (send, condition, unsubscribe, bounce, engagement, exit, subscribe, broadcast, tags, reply)                                                      |
+| `@mailshot/cdk`              | AWS CDK stack & constructs (DynamoDB, S3, SES, SNS, SQS, EventBridge, Scheduler role, Step Functions)                                                                        |
+| `@mailshot/sdk`              | Unified TypeScript SDK: runtime client (`@mailshot/sdk`), framework helper (`./plugin`), and admin control plane (`./admin`)                                                 |
+| `@mailshot/email-components` | 56 React Email blocks (46 custom + 10 primitives), 6 starter presets, and LiquidJS-safe HTML/text rendering                                                                  |
+| `@mailshot/ai`               | Ports & Adapters GenAI layer (Anthropic, AWS Bedrock, OpenAI, Google Gemini, OpenAI-compatible)                                                                              |
+| `@mailshot/mcp`              | Thin 25-tool MCP server wrapping `@mailshot/sdk/admin` (subscribers, engagement, templates, sequences, scheduled broadcasts)                                                 |
+| `@mailshot/skills`           | 8 canonical Claude Code workflow skills (`setup-env`, `create-sequence`, `validate-sequence`, `deploy`, `inspect-sequence`, `send-broadcast`, `import-sequence`, `teardown`) |
+| `create-mailshot`            | Project scaffolder (`npx create-mailshot my-project`)                                                                                                                        |
+| `@mailshot/studio`           | Mailshot Studio (`apps/studio`) — Next.js 16 dashboard, AI Email Design Studio, workflow canvas, and ops UI                                                                  |
+| `apps/docs`                  | Documentation site ([mailshot.dev](https://mailshot.dev))                                                                                                                    |
 
 ## Resource tagging & cost tracking
 
-Every resource in the stack is automatically tagged with:
-
-| Tag           | Value             | Purpose                                      |
-| ------------- | ----------------- | -------------------------------------------- |
-| `application` | `mailshot`        | Identifies all resources created by mailshot |
-| `stack`       | Your `STACK_NAME` | Identifies which specific deployment owns it |
-
-These tags propagate to all child resources (DynamoDB tables, S3 buckets, Lambdas, Step Functions, EventBridge bus, SNS topics, IAM roles, etc.).
-
-**To track costs per stack in AWS Cost Explorer:**
-
-1. Go to **AWS Billing → Cost Allocation Tags**
-2. Activate the `application` and `stack` tags as cost allocation tags
-3. After ~24 hours, open **Cost Explorer** → Group by → Tag → `stack`
-
-This lets you see the full cost of each mailshot deployment. Use the `application` tag to see combined costs across all mailshot stacks, or filter by `stack` to drill into a single deployment.
+Every AWS resource deployed by `@mailshot/cdk` is tagged with `application=mailshot` and `stack=<STACK_NAME>`. Activate both under **AWS Billing → Cost Allocation Tags** to track per-stack spend in AWS Cost Explorer.
 
 ## Requirements
 
-- AWS account with SES in production mode
+- AWS account with SES configured
 - Node.js 22+
-- Claude Code
 - pnpm
+- Optional: AI provider key (or AWS Bedrock access) for the AI Email Design Studio
+- Optional: Claude Code for MCP / skill-driven terminal workflows
 
 ## Contributing
 

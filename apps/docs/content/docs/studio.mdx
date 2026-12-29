@@ -1,0 +1,156 @@
+---
+title: Mailshot Studio
+description: Next.js 16 dashboard for Mailshot — AI Email Design Studio with 56 React Email blocks, multi-provider AI adapters, visual workflows, broadcasts, and profiles.
+---
+
+Mailshot Studio (`@mailshot/studio`) is a Next.js 16 web interface that connects directly to your Mailshot AWS stack via `@mailshot/sdk/admin`. It runs locally against your project repository or deploys to Vercel (or any Next.js host) as a shared cloud control plane.
+
+## Running Mailshot Studio
+
+### Local mode (`STUDIO_MODE=local`)
+
+Inside any project created with `npx create-mailshot`, launch Studio on port `3333`:
+
+```bash
+pnpm studio
+```
+
+Or run the CLI binary directly from your project root:
+
+```bash
+npx mailshot-studio
+npx mailshot-studio --port 4000
+```
+
+In local mode, Studio reads your project's `.env` file and local AWS credentials (`AWS_PROFILE` or default credential chain), detects your `sequences/` directory, and unlocks local filesystem features — editing sequence configs, saving rendered templates to disk, and running the local build/diff/deploy pipeline.
+
+You can override the target project directory with `MAILSHOT_PROJECT_DIR=/path/to/my-project`.
+
+### Cloud mode (`STUDIO_MODE=cloud`)
+
+Deploy `apps/studio` to Vercel or any Node.js host with `STUDIO_MODE=cloud` for shared team access. In cloud mode:
+
+- Studio talks exclusively to your deployed AWS resources (DynamoDB, S3, SES, Step Functions, Lambda, EventBridge Scheduler) via `@mailshot/sdk/admin`.
+- Local filesystem features (disk template writes and the local CDK deploy runner) are automatically hidden.
+- See [Deployment — Deploying Mailshot Studio to Vercel](/docs/deployment#deploying-mailshot-studio-to-vercel) for the full environment variable checklist and IAM setup.
+
+## AI Email Design Studio
+
+Available at `/studio` (and `/studio/[...key]` for editing an existing template key), the Email Design Studio combines a streaming AI chat workspace with a structured React Email canvas.
+
+- **Conversational design (`assistant-ui`)**: Describe an email layout, paste rough copy, or ask for targeted edits. Prompt starters cover onboarding welcomes, product launch bentos, weekly newsletters, and founder notes.
+- **Image & GIF attachments**: Attach screenshots, logos, product shots, or GIFs via the `+` composer button, drag-and-drop, or clipboard paste.
+- **Voice input**: Dictate prompts directly in the composer using browser speech recognition.
+- **Live desktop & mobile preview**: Toggle between desktop and mobile viewports and light/dark preview chrome while edits stream in.
+- **Live subscriber LiquidJS preview**: Pull a real subscriber profile from DynamoDB by email (or edit sample JSON inline) to inspect how `{{ firstName }}`, `{{ unsubscribeUrl }}`, and conditional Liquid blocks render before saving.
+- **Code & plain-text tabs**: Inspect or edit the underlying `@json-render/react-email` JSON spec, the compiled responsive HTML, and the auto-generated plain-text fallback (with LiquidJS variable casing preserved).
+- **Brand theme & test sends**: Configure default company name, colors, and typography in the Brand Theme dialog, and send a live test email through SES straight from the toolbar.
+
+### 56-block library & 6 starter presets
+
+The component drawer exposes all **56 blocks across 9 categories** from `@mailshot/email-components` (46 custom Mailshot blocks + 10 standard React Email primitives). Insert any block directly into the spec or ask the AI to place and populate it.
+
+Six starter presets let you skip blank-canvas setup:
+
+1. `welcome-onboarding` — Welcome Onboarding
+2. `weekly-newsletter` — Weekly Newsletter
+3. `product-launch-bento` — Product Launch Bento
+4. `visual-gallery-showcase` — Visual Gallery Showcase
+5. `founder-editorial-note` — Founder Editorial Note
+6. `transactional-receipt` — Transactional Receipt & Code
+
+See [Templates](/docs/templates) for the complete block catalog and LiquidJS rendering lifecycle.
+
+## AI Provider Configuration (Ports & Adapters)
+
+`@mailshot/ai` isolates the Email Design Studio behind a provider-agnostic port (`AiProviderAdapter`) and registry (`AiAdapterRegistry`). You can pick any supported provider via environment variables and switch providers or models at runtime from the Studio composer or `/settings`.
+
+### Supported providers
+
+| `AI_PROVIDER`       | Provider                  | Default model                                  | Required env vars                                    |
+| ------------------- | ------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
+| `anthropic`         | Anthropic (Direct)        | `claude-sonnet-4-5`                            | `ANTHROPIC_API_KEY`                                  |
+| `bedrock`           | AWS Bedrock               | `us.anthropic.claude-sonnet-4-5-20250929-v1:0` | `AWS_REGION` (or `AWS_BEDROCK_REGION` / `REGION`)    |
+| `openai`            | OpenAI                    | `gpt-4.1`                                      | `OPENAI_API_KEY`                                     |
+| `google`            | Google Gemini             | `gemini-2.5-flash`                             | `GOOGLE_GENERATIVE_AI_API_KEY`                       |
+| `openai-compatible` | OpenAI-Compatible Gateway | `anthropic/claude-sonnet-4-5`                  | `AI_BASE_URL` (optional `AI_API_KEY`)                |
+
+### Auto-detection & overrides
+
+If `AI_PROVIDER` is omitted, `@mailshot/ai` selects the first configured provider in order: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `GOOGLE_GENERATIVE_AI_API_KEY` → `AI_BASE_URL` → `bedrock`.
+
+Common optional environment variables:
+
+```bash
+AI_PROVIDER=anthropic          # anthropic | bedrock | openai | google | openai-compatible
+AI_MODEL=claude-sonnet-4-5     # Override the adapter's default model
+AI_API_KEY=                    # Optional generic key override (used by openai-compatible or any adapter)
+AI_BASE_URL=                   # Required for openai-compatible (Ollama, LiteLLM, OpenRouter, Vercel AI Gateway)
+AWS_BEDROCK_REGION=us-east-1   # Optional region override for Bedrock (falls back to AWS_REGION / REGION)
+AWS_BEARER_TOKEN_BEDROCK=      # Optional Bedrock API key (otherwise uses AWS_PROFILE / IAM credentials)
+```
+
+Because provider and model overrides are passed per request, you can test Claude on Bedrock, switch to Gemini 2.5 Flash for quick layout drafts, or point at a local Ollama endpoint without restarting Studio.
+
+## Visual Workflow Editor
+
+Navigate to `/sequences` to see all discovered local and deployed sequences with active subscriber counts. Selecting a sequence (`/sequences/[id]`) opens:
+
+- **Flow canvas**: An interactive React Flow + Dagre graph showing the EventBridge trigger, `send`, `wait`, `choice`, and `condition` steps. Click any node to inspect its template key, subject line, wait duration, or branch condition.
+- **Active subscribers**: Live list of subscribers currently running in the Step Functions state machine.
+- **Failures tab**: Recent failed Step Functions executions with timestamps and error details.
+- **Config viewer**: Read-only view of the underlying `sequence.config.ts` definition.
+
+In local mode, you can also scaffold new sequence workflows directly from the UI.
+
+## Broadcasts & EventBridge Scheduler
+
+The `/broadcasts` console manages one-off email campaigns backed by `BroadcastFn`, SQS, and AWS EventBridge Scheduler:
+
+- **Audience filtering**: Filter by subscriber tags (AND logic — subscriber must have every selected tag) and profile attribute equality.
+- **Dry-run preview**: Run `BroadcastFn` in `dryRun` mode to resolve exact audience size before queuing a single email.
+- **Send now or schedule later**: Dispatch immediately via SQS (throttled by `BROADCAST_MAX_CONCURRENCY`), or pick a future UTC timestamp to create a one-time AWS EventBridge Schedule targeting `BroadcastFn` (requires `SCHEDULER_ROLE_ARN`).
+- **Cancel & monitor**: Cancel pending scheduled broadcasts before they fire, and track live delivery, open, click, bounce, and complaint counters for sent broadcasts.
+
+## Subscribers & Subscriber Profiles
+
+### Server-paginated directory (`/subscribers`)
+
+Browse and search subscribers without loading your entire DynamoDB table into memory. The directory supports server-side pagination, status tabs (`all`, `active`, `unsubscribed`, `suppressed`), tag filters, and email prefix lookup.
+
+### Subscriber Profile (`/subscribers/[email]`)
+
+Click any subscriber row (or jump straight there from the Command Palette) to open their dedicated profile page:
+
+- **Profile & attributes**: Inspect and edit arbitrary `subscriber.attributes` key-value pairs.
+- **Tags**: Add or remove tags via `TagsFn`.
+- **Active executions**: See which sequences the subscriber is currently inside and when each run started.
+- **Send log & engagement timeline**: Audit every email sent along with timestamped delivery, open, click, bounce, complaint, and reply events.
+- **Lifecycle actions**: Unsubscribe (stopping active executions), resubscribe, clear suppression records, or delete all records for the subscriber across both DynamoDB tables.
+
+## Analytics & Deliverability
+
+The `/analytics` view queries the engagement table and denormalized sequence/broadcast stats to display:
+
+- Time-series charts for deliveries, opens, clicks, bounces, complaints, and replies.
+- Per-template and per-sequence engagement breakdowns.
+- SES reputation and deliverability indicators (bounce rate and complaint rate thresholds).
+
+## Command Palette (`⌘K`)
+
+Press `⌘K` (macOS) or `Ctrl+K` (Windows/Linux) from anywhere in Studio to open the command palette:
+
+- **Live subscriber search**: Type an email or name to jump directly to `/subscribers/[email]`.
+- **Navigation & chords**: Jump to Dashboard, Studio, Sequences, Broadcasts, Subscribers, Analytics, Deploy, or Settings — or use `G` + letter keyboard chords (`/` to search, `?` for the shortcut cheatsheet).
+- **Quick actions & appearance**: Create a new template, compose a broadcast, or toggle light/dark/system theme.
+
+## Local Deploy Pipeline
+
+When running in local mode, `/deploy` provides a guided UI wrapper over your project's CLI commands:
+
+1. **Validate** — checks sequence definitions, template keys, and TypeScript types.
+2. **Build** — compiles shared packages and renders email templates to HTML.
+3. **Diff** — runs `cdk diff` so you can review infrastructure changes before applying them.
+4. **Deploy** — runs `cdk deploy` and streams/captures stdout and stderr logs for every step.
+
+It also includes a guarded **Teardown** action (`cdk destroy`) for cleaning up dev or staging stacks.

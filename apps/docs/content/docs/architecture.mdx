@@ -1,90 +1,103 @@
 ---
 title: Architecture
-description: How mailshot ties EventBridge, Step Functions, Lambda, SES, DynamoDB, and S3 together. Data flow, caching strategy, and pay-per-use cost model.
+description: How Mailshot wires EventBridge, EventBridge Scheduler, Step Functions, SQS, Lambda, SES, DynamoDB, S3, and the unified @mailshot/sdk/admin control plane.
 ---
 
 ## Design principles
 
-- **Product-agnostic** - The framework defines contracts (event shapes, subscriber schema, template format). You provide your own sequences, templates, and events.
-- **Zero idle cost** - No servers running between emails. You only pay when a step executes.
-- **AI-native operations** - No admin UI. All management happens through Claude Code via MCP tools and skills.
-- **Single-table DynamoDB** - All subscriber state in one table, engagement events in a second. No relational database.
+- **Your AWS account, your data** — No third-party email SaaS database. Subscribers, templates, and engagement logs live in DynamoDB and S3 in your own account.
+- **Zero idle cost** — Fully serverless data plane. Nothing runs between sends; you pay only for AWS requests and SES deliveries.
+- **Unified control plane (`@mailshot/sdk/admin`)** — Mailshot Studio, `@mailshot/mcp`, and custom TypeScript scripts all talk to AWS through the same `MailshotAdmin` SDK rather than duplicating AWS SDK logic.
+- **Product-agnostic contracts** — Mailshot defines clean event shapes, subscriber schemas, and LiquidJS template contracts. Sequences, templates, and domain events stay in your repository.
+- **Single-table state + dedicated events table** — Subscriber profiles, active executions, send logs, broadcasts, tags, and denormalized counters live in one DynamoDB table; high-volume engagement events live in a second table with a `TemplateIndex` GSI.
+
+## Control plane
+
+All operational interfaces share one TypeScript SDK (`@mailshot/sdk`):
+
+| Entry point           | Purpose                                                                                             |
+| --------------------- | --------------------------------------------------------------------------------------------------- |
+| `@mailshot/sdk`       | Runtime client (`MailshotClient`) for your app backend — tracks events to EventBridge and manages tags |
+| `@mailshot/sdk/plugin`| Integration helper for wiring Mailshot into web frameworks and app lifecycle hooks                  |
+| `@mailshot/sdk/admin` | Admin control-plane client (`MailshotAdmin`) powering Mailshot Studio (`@mailshot/studio`) and `@mailshot/mcp` |
 
 ## AWS services
 
-| Service            | Role                                                                                                                                                                    |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **EventBridge**    | Event ingestion and routing. Custom bus receives events from your app. Rules route to Step Functions (sequences) or Lambda (fire-and-forget).                           |
-| **Step Functions** | Sequence orchestration. One state machine per sequence. Handles branching, delays, and step ordering.                                                                   |
-| **Lambda**         | Eight functions: SendEmail, CheckCondition, Unsubscribe, BounceHandler, EngagementHandler, Subscribe, Broadcast, ReplyHandler (conditional).                            |
-| **SQS**            | Broadcast send queue with dead-letter queue. Fans out broadcast emails to SendEmailFn with backpressure and retries.                                                    |
-| **DynamoDB**       | Two tables. Main table: subscriber profiles, active executions, send logs, suppression records. Events table: engagement tracking (opens, clicks, deliveries, replies). |
-| **S3**             | HTML email templates. Deployed via CDK BucketDeployment. Cached in Lambda memory for 10 minutes.                                                                        |
-| **SES**            | Email delivery with open/click tracking via configuration set.                                                                                                          |
-| **SNS**            | Routes SES notifications (bounces, complaints, engagement events) to Lambda handlers.                                                                                   |
+| Service                   | Role                                                                                                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **EventBridge**           | Custom event bus receiving events from your app. Rules route triggers to Step Functions (sequences), `SendEmailFn` (fire-and-forget), `SubscribeFn`, and `SequenceExitFn`.               |
+| **EventBridge Scheduler** | One-time schedules (`BroadcastSchedulerRole`) that invoke `BroadcastFn` at a future UTC timestamp for scheduled broadcasts.                                                              |
+| **Step Functions**        | Sequence orchestration. One state machine per sequence handling `send`, `wait`, `choice`, and `condition` steps.                                                                         |
+| **SQS**                   | `BroadcastSendQueue` + 14-day dead-letter queue (`BroadcastSendDLQ`). Fans out broadcast messages to `SendEmailFn` with a configurable concurrency guard (`BROADCAST_MAX_CONCURRENCY`, default `10`) to stay within SES send-rate quotas. |
+| **Lambda**                | 9 core functions (`SendEmail`, `CheckCondition`, `Unsubscribe`, `BounceHandler`, `EngagementHandler`, `SequenceExit`, `Subscribe`, `Broadcast`, `Tags`) plus conditional `ReplyHandler` when sequences enable `captureReplies`. |
+| **DynamoDB**              | Two on-demand tables. Main table: subscriber profiles, tags, executions, send logs, broadcasts, suppressions, and stats counters. Events table: engagement tracking (`delivery`, `open`, `click`, `bounce`, `complaint`, `reply`). |
+| **S3**                    | Stores rendered `.html` (and optional `.txt`) templates. Cached in Lambda memory for 10 minutes.                                                                                         |
+| **SES**                   | Delivers multipart HTML + plain-text emails with `List-Unsubscribe` headers and tracks engagement via a dedicated configuration set.                                                      |
+| **SNS**                   | Routes SES bounce/complaint notifications, engagement events, and optional inbound replies to Lambda handlers.                                                                           |
+
+## Plain-text fallback pipeline
+
+Every email sent through `SendEmailFn` is delivered as a multipart email (`Html` + `Text` in SES `SendEmailCommand`):
+
+1. `SendEmailFn` fetches `<templateKey>.html` and checks for an optional `<templateKey>.txt` companion in S3 (both cached in memory for 10 minutes).
+2. LiquidJS evaluates subscriber variables (`firstName`, `email`, `unsubscribeUrl`, `currentYear`, and `subscriber.attributes`) against the HTML template and subject line.
+3. If a `.txt` template exists in S3 (such as one generated by `@mailshot/email-components`'s `renderEmailSpec` with LiquidJS casing preservation), LiquidJS renders it. Otherwise, `SendEmailFn` derives clean plain text automatically from the rendered HTML via `htmlToPlainText`.
 
 ## Data flow
 
 ```
-┌──────────────────────────────────┐
-│ Your App Backend                 │
-│ publishes events to EventBridge  │
-└───────────────┬──────────────────┘
-                │
-                ▼
-┌──────────────────────────────────────────────────┐
-│ EventBridge (Custom Bus)                         │
-│                                                  │
-│ Sequence rules ─────→ Step Functions             │
-│ Event rules ────────→ SendEmailFn                │
-│ Subscribe rule ─────→ SubscribeFn                │
-│ Broadcast rule ─────→ BroadcastFn ──→ SQS Queue │
-└───────┬──────────────────┬──────────────┬────────┘
-        │                  │              │
-        ▼                  ▼              ▼
- Step Functions     SendEmailFn      BroadcastFn
-   │                    │               │
-   ├─ register ─────────┤          Scans subscribers
-   ├─ send (per step) ──┤          by tags/attributes
-   ├─ wait               │               │
-   ├─ choice (native)   │               ▼
-   ├─ condition ───→ CheckConditionFn  SQS Queue
-   ├─ complete ─────────┤               │
-   │                    │               ▼
-   └────────────────────┤          SendEmailFn
-                        │          (per subscriber)
-                ┌───────┴───────┐
-                ▼               ▼
-           DynamoDB           S3 Templates
-           (state)            (HTML + Liquid)
-                │
-                ▼
-               SES ──→ Recipient
-                │
-                ├─ Bounce/Complaint ──→ SNS ──→ BounceHandlerFn
-                │                                  └─ suppress subscriber
-                │                                  └─ stop executions
-                │
-                ├─ Engagement ────────→ SNS ──→ EngagementHandlerFn
-                │  (open/click/delivery)           └─ write to Events table
-                │
-                └─ Unsubscribe link ──→ UnsubscribeFn (Function URL)
-                                           └─ mark unsubscribed
-                                           └─ stop executions
+┌──────────────────────────────────┐       ┌──────────────────────────────────────┐
+│ Your App Backend (@mailshot/sdk) │       │ Control Plane (@mailshot/sdk/admin)  │
+│ publishes events & tag updates   │       │ Mailshot Studio · @mailshot/mcp      │
+└───────────────┬──────────────────┘       └───────┬────────────────────┬─────────┘
+                │                                  │                    │
+                ▼                                  ▼                    ▼
+┌────────────────────────────────────┐    EventBridge Scheduler    Direct AWS APIs
+│ EventBridge (Custom Bus)           │    (scheduled broadcasts)   (DynamoDB, S3,
+│  ├─ Sequence rules ─→ Step Funcs   │             │                SFN, Lambda)
+│  ├─ Exit rules ─────→ SequenceExit │             │
+│  ├─ Event rules ────→ SendEmailFn  │             ▼
+│  └─ Subscribe rule ─→ SubscribeFn  │       BroadcastFn (dry-run or fan-out)
+└───────┬──────────────────┬─────────┘             │
+        │                  │                       ▼
+        ▼                  │           SQS BroadcastSendQueue (+ DLQ)
+ Step Functions            │           maxConcurrency: BROADCAST_MAX_CONCURRENCY
+   ├─ register ────────────┤                       │
+   ├─ send ────────────────┤◄──────────────────────┘
+   ├─ wait                 ▼
+   ├─ choice          SendEmailFn
+   ├─ condition ─→ CheckConditionFn
+   └─ complete             │
+                  ┌────────┴────────┐
+                  ▼                 ▼
+             DynamoDB         S3 Templates
+             (state)      (.html + optional .txt)
+                  │
+                  ▼
+                 SES (HTML + plain-text fallback) ──→ Recipient
+                  │
+                  ├─ Bounce/Complaint ──→ SNS ──→ BounceHandlerFn
+                  │                                  └─ suppress + stop executions
+                  │
+                  ├─ Engagement ────────→ SNS ──→ EngagementHandlerFn
+                  │  (delivery/open/click)           └─ Events table + STATS counters
+                  │
+                  └─ Unsubscribe link ──→ UnsubscribeFn (Function URL)
+                                             └─ mark unsubscribed + stop executions
 
-  Inbound Reply ──→ SES Receipt Rule ──→ SNS ──→ ReplyHandlerFn
-                    (if REPLY_TO_EMAIL set)        └─ write reply to Events table
-                                                   └─ publish email.replied to EventBridge
-                                                   └─ exitOn rules stop sequences
+  Inbound Reply ──→ SES Receipt Rule ──→ SNS ──→ ReplyHandlerFn (opt-in)
+                    (captureReplies)               └─ Events table + email.replied event
 ```
 
 ## Cost model
 
-At 1,000 subscribers, total cost is under $5/month:
+Because every component scales to zero when idle, costs track actual email volume rather than subscriber count:
 
-- **Step Functions**: $0.025 per 1,000 state transitions. A 5-email sequence is ~12 transitions per run (~$0.30 per 1,000 executions).
-- **Lambda**: Negligible at low volume. 128–256MB functions running for less than 1 second per invocation.
-- **DynamoDB**: On-demand pricing. A few cents per month at 1,000 subscribers.
-- **SES**: $0.10 per 1,000 emails.
-- **S3**: Negligible for storing HTML templates.
-  Compare this to $29–$299/month for email SaaS tools that do the same thing.
+- **SES**: $0.10 per 1,000 emails sent.
+- **Step Functions**: $0.025 per 1,000 state transitions (~$0.30 per 1,000 runs of a 5-email sequence).
+- **Lambda**: 128–256 MB Node.js 22 functions; typically within AWS free tier at low/medium volume.
+- **DynamoDB**: On-demand billing; pennies per month at thousands of subscribers.
+- **SQS & EventBridge Scheduler**: Free-tier eligible for typical broadcast schedules and fan-out volumes.
+- **S3**: Negligible storage and request costs (templates are cached in Lambda memory for 10 minutes).
+
+At 1,000 subscribers, total AWS spend is typically under $5/month. Mailshot Studio runs locally for free (`pnpm studio`) or on Vercel's free/Pro tiers if deployed for a team.
