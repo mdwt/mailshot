@@ -6,6 +6,7 @@ import {
   BatchGetItemCommand,
   PutItemCommand,
   UpdateItemCommand,
+  type AttributeValue,
 } from "@aws-sdk/client-dynamodb";
 import {
   type SchedulerClient,
@@ -22,6 +23,26 @@ import type {
   SequenceStatsCounters,
 } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
+import { type PageResult, clampLimit, decodeCursor, encodeCursor } from "./pagination.js";
+
+function matchesBroadcast(
+  record: BroadcastRecord,
+  query: string,
+  status?: "sent" | "scheduled" | "cancelled" | "all",
+): boolean {
+  const effectiveStatus = record.status ?? "sent";
+  if (status && status !== "all" && effectiveStatus !== status) {
+    return false;
+  }
+  if (query) {
+    const matchesQ =
+      (record.broadcastId ?? "").toLowerCase().includes(query) ||
+      (record.subject ?? "").toLowerCase().includes(query) ||
+      (record.templateKey ?? "").toLowerCase().includes(query);
+    if (!matchesQ) return false;
+  }
+  return true;
+}
 
 export type BroadcastWithStats = BroadcastRecord & SequenceStatsCounters;
 
@@ -288,5 +309,105 @@ export class BroadcastsService {
       ...r,
       ...(countersMap.get(r.broadcastId) ?? emptyCounters()),
     }));
+  }
+
+  async listPage(options?: {
+    limit?: number;
+    cursor?: string;
+    query?: string;
+    status?: "sent" | "scheduled" | "cancelled" | "all";
+  }): Promise<PageResult<BroadcastWithStats>> {
+    const limit = clampLimit(options?.limit, 20, 100);
+    const query = options?.query?.trim().toLowerCase() || "";
+    const status = options?.status;
+    const hasFilter = Boolean(query) || (Boolean(status) && status !== "all");
+
+    const MAX_PAGES = 10;
+    let lastKey: Record<string, AttributeValue> | undefined = decodeCursor(options?.cursor);
+    const records: BroadcastRecord[] = [];
+    let pages = 0;
+
+    while (records.length < limit && pages < MAX_PAGES) {
+      pages++;
+      const remaining = limit - records.length;
+      const queryLimit = hasFilter ? Math.min(Math.max(remaining * 2, 25), 100) : remaining;
+
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.tableName,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: marshall({ ":pk": BROADCAST_PK }),
+          ScanIndexForward: false,
+          Limit: queryLimit,
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      const rawItems = result.Items ?? [];
+      let reachedLimit = false;
+
+      for (let idx = 0; idx < rawItems.length; idx++) {
+        const raw = rawItems[idx];
+        const record = unmarshall(raw) as BroadcastRecord;
+        if (matchesBroadcast(record, query, status)) {
+          records.push(record);
+          if (records.length === limit) {
+            if (idx < rawItems.length - 1) {
+              const hasMoreMatchingInPage = rawItems
+                .slice(idx + 1)
+                .some((later) =>
+                  matchesBroadcast(unmarshall(later) as BroadcastRecord, query, status),
+                );
+              lastKey =
+                result.LastEvaluatedKey || hasMoreMatchingInPage
+                  ? { PK: raw.PK, SK: raw.SK }
+                  : undefined;
+            } else {
+              lastKey = result.LastEvaluatedKey;
+            }
+            reachedLimit = true;
+            break;
+          }
+        }
+      }
+
+      if (reachedLimit) break;
+      lastKey = result.LastEvaluatedKey;
+      if (!lastKey) break;
+    }
+
+    if (records.length === 0) {
+      return { items: [], nextCursor: encodeCursor(lastKey) };
+    }
+
+    const broadcastIds = [...new Set(records.map((r) => r.broadcastId).filter(Boolean))];
+    const countersMap = new Map<string, SequenceStatsCounters>();
+
+    for (let i = 0; i < broadcastIds.length; i += 100) {
+      const chunk = broadcastIds.slice(i, i + 100);
+      const res = await this.dynamo.send(
+        new BatchGetItemCommand({
+          RequestItems: {
+            [this.config.tableName]: {
+              Keys: chunk.map((id) => marshall({ PK: statsPK(id), SK: STATS_COUNTERS_SK })),
+            },
+          },
+        }),
+      );
+      for (const item of res.Responses?.[this.config.tableName] ?? []) {
+        const u = unmarshall(item);
+        if (typeof u.sequenceId === "string") {
+          countersMap.set(u.sequenceId, pickCounters(u));
+        }
+      }
+    }
+
+    return {
+      items: records.map((r) => ({
+        ...r,
+        ...(countersMap.get(r.broadcastId) ?? emptyCounters()),
+      })),
+      nextCursor: encodeCursor(lastKey),
+    };
   }
 }

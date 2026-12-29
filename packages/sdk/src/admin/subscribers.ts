@@ -1,5 +1,6 @@
 import {
   type DynamoDBClient,
+  GetItemCommand,
   QueryCommand,
   UpdateItemCommand,
   DeleteItemCommand,
@@ -29,6 +30,26 @@ import type {
   SuppressionRecord,
 } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
+import { type PageResult, clampLimit, decodeCursor, encodeCursor } from "./pagination.js";
+
+function matchesSubscriberStatus(
+  profile: SubscriberProfile,
+  status?: "active" | "unsubscribed" | "suppressed" | "all",
+): boolean {
+  if (!status || status === "all") return true;
+  if (status === "active") return !profile.unsubscribed && !profile.suppressed;
+  if (status === "unsubscribed") return Boolean(profile.unsubscribed);
+  if (status === "suppressed") return Boolean(profile.suppressed);
+  return true;
+}
+
+function matchesSubscriberQuery(profile: SubscriberProfile, query: string): boolean {
+  if (!query) return true;
+  return (
+    (profile.email ?? "").toLowerCase().includes(query) ||
+    (profile.firstName ?? "").toLowerCase().includes(query)
+  );
+}
 
 export interface SubscriberDetail {
   profile: SubscriberProfile | null;
@@ -157,6 +178,226 @@ export class SubscribersService {
     }
 
     return profiles;
+  }
+
+  async listPage(options?: {
+    status?: "active" | "unsubscribed" | "suppressed" | "all";
+    tag?: string;
+    query?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<PageResult<SubscriberProfile>> {
+    const limit = clampLimit(options?.limit, 25, 100);
+    const status = options?.status;
+    const tag = options?.tag?.trim() || "";
+    const query = options?.query?.trim().toLowerCase() || "";
+
+    // Fast path: exact email lookup when searching an email without cursor or tag filter
+    if (query.includes("@") && !options?.cursor && !tag) {
+      const res = await this.dynamo.send(
+        new GetItemCommand({
+          TableName: this.config.tableName,
+          Key: marshall({ PK: subscriberPK(query), SK: PROFILE_SK }),
+        }),
+      );
+      if (res.Item) {
+        const profile = unmarshall(res.Item) as SubscriberProfile;
+        if (matchesSubscriberStatus(profile, status)) {
+          return { items: [profile], nextCursor: null };
+        }
+      }
+    }
+
+    // Tag path: bounded query on TAG#<tag> + BatchGetItem profiles for the chunk
+    if (tag) {
+      const MAX_TAG_PAGES = 5;
+      const hasExtraFilter = Boolean(query) || (Boolean(status) && status !== "all");
+      let lastKey = decodeCursor(options?.cursor);
+      const collected: SubscriberProfile[] = [];
+      let pages = 0;
+
+      while (collected.length < limit && pages < MAX_TAG_PAGES) {
+        pages++;
+        const remaining = limit - collected.length;
+        const queryLimit = hasExtraFilter ? Math.min(Math.max(remaining * 2, 25), 100) : remaining;
+
+        const res = await this.dynamo.send(
+          new QueryCommand({
+            TableName: this.config.tableName,
+            KeyConditionExpression: "PK = :pk",
+            ExpressionAttributeValues: marshall({ ":pk": tagPK(tag) }),
+            ProjectionExpression: "PK, SK, email",
+            Limit: queryLimit,
+            ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+          }),
+        );
+
+        const tagRows: Array<{ email: string; key: Record<string, AttributeValue> }> = [];
+        for (const raw of res.Items ?? []) {
+          const u = unmarshall(raw);
+          if (typeof u.email === "string" && raw.PK && raw.SK) {
+            tagRows.push({ email: u.email, key: { PK: raw.PK, SK: raw.SK } });
+          }
+        }
+
+        if (tagRows.length > 0) {
+          const uniqueEmails = [...new Set(tagRows.map((r) => r.email))];
+          const profileByPk = new Map<string, SubscriberProfile>();
+          let pendingKeys: Record<string, AttributeValue>[] = uniqueEmails.map((email) =>
+            marshall({ PK: subscriberPK(email), SK: PROFILE_SK }),
+          );
+          let attempts = 0;
+
+          while (pendingKeys.length > 0 && attempts < 3) {
+            attempts++;
+            const batchRes = await this.dynamo.send(
+              new BatchGetItemCommand({
+                RequestItems: {
+                  [this.config.tableName]: { Keys: pendingKeys },
+                },
+              }),
+            );
+            for (const item of batchRes.Responses?.[this.config.tableName] ?? []) {
+              const profile = unmarshall(item) as SubscriberProfile;
+              profileByPk.set(profile.PK, profile);
+            }
+            pendingKeys = batchRes.UnprocessedKeys?.[this.config.tableName]?.Keys ?? [];
+          }
+
+          for (let idx = 0; idx < tagRows.length; idx++) {
+            const row = tagRows[idx];
+            const profile = profileByPk.get(subscriberPK(row.email));
+            if (
+              profile &&
+              matchesSubscriberStatus(profile, status) &&
+              matchesSubscriberQuery(profile, query)
+            ) {
+              collected.push(profile);
+              if (collected.length === limit) {
+                let nextKey: Record<string, AttributeValue> | undefined;
+                if (idx < tagRows.length - 1) {
+                  const hasMoreMatchingInPage = tagRows.slice(idx + 1).some((laterRow) => {
+                    const p = profileByPk.get(subscriberPK(laterRow.email));
+                    return (
+                      Boolean(p) &&
+                      matchesSubscriberStatus(p!, status) &&
+                      matchesSubscriberQuery(p!, query)
+                    );
+                  });
+                  nextKey = res.LastEvaluatedKey || hasMoreMatchingInPage ? row.key : undefined;
+                } else {
+                  nextKey = res.LastEvaluatedKey;
+                }
+                return { items: collected, nextCursor: encodeCursor(nextKey) };
+              }
+            }
+          }
+        }
+
+        lastKey = res.LastEvaluatedKey;
+        if (!lastKey) break;
+      }
+
+      return { items: collected, nextCursor: encodeCursor(lastKey) };
+    }
+
+    // Default scan path: bounded scan across up to 15 pages / 1500 scanned items
+    const expressionValues: Record<string, unknown> = { ":sk": PROFILE_SK };
+    let filterExpression = "SK = :sk";
+
+    if (status === "active") {
+      filterExpression = "SK = :sk AND unsubscribed = :false AND suppressed = :false";
+      expressionValues[":false"] = false;
+    } else if (status === "unsubscribed") {
+      filterExpression = "SK = :sk AND unsubscribed = :true";
+      expressionValues[":true"] = true;
+    } else if (status === "suppressed") {
+      filterExpression = "SK = :sk AND suppressed = :true";
+      expressionValues[":true"] = true;
+    }
+
+    const MAX_SCAN_PAGES = 15;
+    const MAX_SCANNED_ITEMS = 1500;
+    const SCAN_BATCH_SIZE = 100;
+
+    let lastKey = decodeCursor(options?.cursor);
+    const collected: SubscriberProfile[] = [];
+    let pages = 0;
+    let scannedItems = 0;
+
+    while (collected.length < limit && pages < MAX_SCAN_PAGES && scannedItems < MAX_SCANNED_ITEMS) {
+      pages++;
+      const scanLimit = Math.min(SCAN_BATCH_SIZE, MAX_SCANNED_ITEMS - scannedItems);
+      const result = await this.dynamo.send(
+        new ScanCommand({
+          TableName: this.config.tableName,
+          FilterExpression: filterExpression,
+          ExpressionAttributeValues: marshall(expressionValues),
+          Limit: scanLimit,
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      scannedItems += result.ScannedCount ?? scanLimit;
+      const rawItems = result.Items ?? [];
+
+      for (let idx = 0; idx < rawItems.length; idx++) {
+        const raw = rawItems[idx];
+        const profile = unmarshall(raw) as SubscriberProfile;
+        if (matchesSubscriberQuery(profile, query)) {
+          collected.push(profile);
+          if (collected.length === limit) {
+            let nextKey: Record<string, AttributeValue> | undefined;
+            if (idx < rawItems.length - 1) {
+              const hasMoreMatchingInPage = rawItems
+                .slice(idx + 1)
+                .some((later) =>
+                  matchesSubscriberQuery(unmarshall(later) as SubscriberProfile, query),
+                );
+              nextKey =
+                result.LastEvaluatedKey || hasMoreMatchingInPage
+                  ? { PK: raw.PK, SK: raw.SK }
+                  : undefined;
+            } else {
+              nextKey = result.LastEvaluatedKey;
+            }
+            return { items: collected, nextCursor: encodeCursor(nextKey) };
+          }
+        }
+      }
+
+      lastKey = result.LastEvaluatedKey;
+      if (!lastKey) break;
+    }
+
+    return { items: collected, nextCursor: encodeCursor(lastKey) };
+  }
+
+  async getSendLogPage(
+    email: string,
+    options?: { limit?: number; cursor?: string },
+  ): Promise<PageResult<SendLog>> {
+    const limit = clampLimit(options?.limit, 20, 100);
+    const startKey = decodeCursor(options?.cursor);
+
+    const res = await this.dynamo.send(
+      new QueryCommand({
+        TableName: this.config.tableName,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: marshall({
+          ":pk": subscriberPK(email),
+          ":prefix": SENT_SK_PREFIX,
+        }),
+        ScanIndexForward: false,
+        Limit: limit,
+        ...(startKey ? { ExclusiveStartKey: startKey } : {}),
+      }),
+    );
+
+    return {
+      items: (res.Items ?? []).map((i) => unmarshall(i) as SendLog),
+      nextCursor: encodeCursor(res.LastEvaluatedKey),
+    };
   }
 
   async upsert(subscriber: Subscriber): Promise<{ upserted: true }> {

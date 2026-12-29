@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Mailshot } from "../index.js";
+import { encodeCursor, decodeCursor, DEFAULT_BRAND_THEME } from "../admin/index.js";
 
 const { sendEbMock, sendLambdaMock } = vi.hoisted(() => ({
   sendEbMock: vi.fn(),
@@ -71,5 +72,43 @@ describe("Mailshot runtime client", () => {
     await expect(client.tags("missing@example.com", "add", ["pro"])).rejects.toThrow(
       "Subscriber not found",
     );
+  });
+});
+
+describe("admin pagination cursors", () => {
+  it("roundtrips a marshalled DynamoDB key", () => {
+    const key = {
+      PK: { S: "SUB#alice@example.com" },
+      SK: { S: "PROFILE" },
+    };
+    const encoded = encodeCursor(key);
+    expect(typeof encoded).toBe("string");
+    expect(encoded).not.toContain("+");
+    expect(encoded).not.toContain("/");
+    expect(encoded).not.toContain("=");
+    expect(decodeCursor(encoded)).toEqual(key);
+  });
+
+  it("returns null when encoding undefined or empty keys", () => {
+    expect(encodeCursor(undefined)).toBeNull();
+    expect(encodeCursor({})).toBeNull();
+  });
+
+  it("returns undefined on missing or invalid cursors", () => {
+    expect(decodeCursor(undefined)).toBeUndefined();
+    expect(decodeCursor(null)).toBeUndefined();
+    expect(decodeCursor("")).toBeUndefined();
+    expect(decodeCursor("not valid base64!!!")).toBeUndefined();
+    expect(decodeCursor(Buffer.from("not-json", "utf-8").toString("base64url"))).toBeUndefined();
+    expect(decodeCursor(Buffer.from("[]", "utf-8").toString("base64url"))).toBeUndefined();
+    expect(decodeCursor(Buffer.from("{}", "utf-8").toString("base64url"))).toBeUndefined();
+    expect(decodeCursor(Buffer.from('"hello"', "utf-8").toString("base64url"))).toBeUndefined();
+    expect(
+      decodeCursor(Buffer.from('{"PK":"not-an-attr"}', "utf-8").toString("base64url")),
+    ).toBeUndefined();
+  });
+
+  it("uses updated neutral default brand accent color", () => {
+    expect(DEFAULT_BRAND_THEME.accentColor).toBe("#18181b");
   });
 });

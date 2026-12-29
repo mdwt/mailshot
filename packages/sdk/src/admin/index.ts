@@ -71,3 +71,5 @@ export * from "./suppression.js";
 export * from "./sequences.js";
 export * from "./brand.js";
 export * from "./system.js";
+export type { PageResult, OffsetPageResult } from "./pagination.js";
+export { encodeCursor, decodeCursor } from "./pagination.js";

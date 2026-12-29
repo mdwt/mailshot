@@ -1,4 +1,9 @@
-import { type DynamoDBClient, QueryCommand, ScanCommand } from "@aws-sdk/client-dynamodb";
+import {
+  type DynamoDBClient,
+  QueryCommand,
+  ScanCommand,
+  type AttributeValue,
+} from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { subscriberPK, EVT_SK_PREFIX, TEMPLATE_INDEX, SEQUENCE_INDEX } from "@mailshot/shared";
 import type {
@@ -8,6 +13,7 @@ import type {
   TimeSeriesPoint,
 } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
+import { type PageResult, clampLimit, decodeCursor, encodeCursor } from "./pagination.js";
 
 function buildSkRange(
   startDate?: string,
@@ -87,6 +93,67 @@ export class EngagementService {
     );
 
     return (result.Items ?? []).map((i) => unmarshall(i) as EmailEvent);
+  }
+
+  async getSubscriberEventsPage(
+    email: string,
+    options?: {
+      eventType?: EmailEventType;
+      startDate?: string;
+      endDate?: string;
+      limit?: number;
+      cursor?: string;
+    },
+  ): Promise<PageResult<EmailEvent>> {
+    const limit = clampLimit(options?.limit, 25, 100);
+    const skRange = buildSkRange(options?.startDate, options?.endDate);
+    const filterValues: Record<string, unknown> = {};
+    let filterExpression: string | undefined;
+
+    if (options?.eventType) {
+      filterExpression = "eventType = :eventType";
+      filterValues[":eventType"] = options.eventType;
+    }
+
+    const MAX_PAGES = 5;
+    let lastKey: Record<string, AttributeValue> | undefined = decodeCursor(options?.cursor);
+    const items: EmailEvent[] = [];
+    let pages = 0;
+
+    while (items.length < limit && pages < MAX_PAGES) {
+      pages++;
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.eventsTableName,
+          KeyConditionExpression: `PK = :pk AND ${skRange.expression}`,
+          ...(filterExpression ? { FilterExpression: filterExpression } : {}),
+          ExpressionAttributeValues: marshall({
+            ":pk": subscriberPK(email),
+            ...skRange.values,
+            ...filterValues,
+          }),
+          ScanIndexForward: false,
+          Limit: limit,
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+
+      const rawItems = result.Items ?? [];
+      for (let idx = 0; idx < rawItems.length; idx++) {
+        const raw = rawItems[idx];
+        items.push(unmarshall(raw) as EmailEvent);
+        if (items.length === limit) {
+          const nextKey =
+            idx < rawItems.length - 1 ? { PK: raw.PK, SK: raw.SK } : result.LastEvaluatedKey;
+          return { items, nextCursor: encodeCursor(nextKey) };
+        }
+      }
+
+      lastKey = result.LastEvaluatedKey;
+      if (!lastKey || !filterExpression) break;
+    }
+
+    return { items, nextCursor: encodeCursor(lastKey) };
   }
 
   async getTemplateEvents(

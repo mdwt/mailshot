@@ -6,7 +6,7 @@ import type { MailshotAdminConfig } from "./config.js";
 
 export const DEFAULT_BRAND_THEME: EmailBrandTheme = {
   companyName: "Mailshot",
-  accentColor: "#d95d16",
+  accentColor: "#18181b",
   accentTextColor: "#ffffff",
   backgroundColor: "#f5f5f4",
   surfaceColor: "#ffffff",
