@@ -3,6 +3,7 @@ import * as targets from "aws-cdk-lib/aws-events-targets";
 import type * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import type * as lambda from "aws-cdk-lib/aws-lambda";
 import { Construct } from "constructs";
+import { pascalCase } from "@mailshot/shared";
 import type { SequenceDefinition } from "@mailshot/shared";
 
 export interface EventBusProps {
@@ -12,13 +13,6 @@ export interface EventBusProps {
   sendEmailFn: lambda.IFunction;
   sequenceExitFn: lambda.IFunction;
   subscribeFn: lambda.IFunction;
-}
-
-function pascalCase(id: string): string {
-  return id
-    .split(/[-_]/)
-    .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-    .join("");
 }
 
 export class EventBusConstruct extends Construct {

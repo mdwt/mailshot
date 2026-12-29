@@ -6,6 +6,7 @@ const mockBatchGetSubscriberProfiles = vi.fn();
 const mockScanActiveSubscribers = vi.fn();
 const mockExtractAttributes = vi.fn();
 const mockWriteBroadcastRecord = vi.fn();
+const mockMarkScheduledBroadcastSent = vi.fn();
 
 const mockSqsSend = vi.fn();
 vi.mock("@aws-sdk/client-sqs", () => ({
@@ -30,6 +31,7 @@ vi.mock("../../lib/dynamo-client.js", () => ({
   scanActiveSubscribers: (...args: unknown[]) => mockScanActiveSubscribers(...args),
   extractAttributes: (...args: unknown[]) => mockExtractAttributes(...args),
   writeBroadcastRecord: (...args: unknown[]) => mockWriteBroadcastRecord(...args),
+  markScheduledBroadcastSent: (...args: unknown[]) => mockMarkScheduledBroadcastSent(...args),
 }));
 
 const CONFIG = {
@@ -53,6 +55,7 @@ beforeEach(() => {
   mockScanActiveSubscribers.mockReset();
   mockExtractAttributes.mockReset().mockReturnValue({});
   mockWriteBroadcastRecord.mockReset().mockResolvedValue(undefined);
+  mockMarkScheduledBroadcastSent.mockReset().mockResolvedValue(false);
   mockSqsSend.mockReset().mockResolvedValue({});
   process.env.BROADCAST_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/123/broadcast-queue";
 });
@@ -248,5 +251,74 @@ describe("broadcast handler", () => {
     });
 
     expect(result.audienceSize).toBe(1);
+  });
+
+  it("marks scheduled broadcast as sent without writing duplicate record when scheduleName is set", async () => {
+    mockScanActiveSubscribers.mockResolvedValueOnce([
+      { email: "alice@example.com", firstName: "Alice", unsubscribed: false, suppressed: false },
+    ]);
+    mockMarkScheduledBroadcastSent.mockResolvedValueOnce(true);
+
+    const result = await handler({
+      broadcastId: "scheduled-may",
+      templateKey: "broadcasts/may",
+      subject: "May Update",
+      sender: TEST_SENDER,
+      scheduleName: "mailshot-bc-scheduled-may",
+    });
+
+    expect(result).toEqual({
+      broadcastId: "scheduled-may",
+      audienceSize: 1,
+      dryRun: false,
+    });
+    expect(mockMarkScheduledBroadcastSent).toHaveBeenCalledWith("TestTable", "scheduled-may", 1);
+    expect(mockWriteBroadcastRecord).not.toHaveBeenCalled();
+  });
+
+  it("falls back to writeBroadcastRecord when scheduled record is not found", async () => {
+    mockScanActiveSubscribers.mockResolvedValueOnce([
+      { email: "alice@example.com", firstName: "Alice", unsubscribed: false, suppressed: false },
+    ]);
+    mockMarkScheduledBroadcastSent.mockResolvedValueOnce(false);
+
+    await handler({
+      broadcastId: "scheduled-missing",
+      templateKey: "broadcasts/may",
+      subject: "May Update",
+      sender: TEST_SENDER,
+      scheduleName: "mailshot-bc-scheduled-missing",
+    });
+
+    expect(mockMarkScheduledBroadcastSent).toHaveBeenCalledWith(
+      "TestTable",
+      "scheduled-missing",
+      1,
+    );
+    expect(mockWriteBroadcastRecord).toHaveBeenCalledWith(
+      "TestTable",
+      expect.objectContaining({
+        broadcastId: "scheduled-missing",
+        audienceSize: 1,
+        status: "sent",
+      }),
+    );
+  });
+
+  it("marks scheduled broadcast as sent even when audience is zero", async () => {
+    mockScanActiveSubscribers.mockResolvedValueOnce([]);
+    mockMarkScheduledBroadcastSent.mockResolvedValueOnce(true);
+
+    const result = await handler({
+      broadcastId: "scheduled-empty",
+      templateKey: "broadcasts/may",
+      subject: "May Update",
+      sender: TEST_SENDER,
+      scheduleName: "mailshot-bc-scheduled-empty",
+    });
+
+    expect(result.audienceSize).toBe(0);
+    expect(mockMarkScheduledBroadcastSent).toHaveBeenCalledWith("TestTable", "scheduled-empty", 0);
+    expect(mockWriteBroadcastRecord).not.toHaveBeenCalled();
   });
 });

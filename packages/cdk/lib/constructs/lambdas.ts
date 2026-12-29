@@ -24,6 +24,7 @@ export interface LambdasProps {
   replyForwardTo?: string;
   broadcastFnName: string;
   tagsFnName: string;
+  broadcastMaxConcurrency?: number;
   logLevel?: string;
   handlersPath?: string;
 }
@@ -37,6 +38,7 @@ export class LambdasConstruct extends Construct {
   public readonly sequenceExitFn: nodejs.NodejsFunction;
   public readonly subscribeFn: nodejs.NodejsFunction;
   public readonly broadcastFn: nodejs.NodejsFunction;
+  public readonly broadcastSchedulerRole: iam.Role;
   public readonly tagsFn: nodejs.NodejsFunction;
   public readonly broadcastQueue: sqs.Queue;
   public readonly replyHandlerFn?: nodejs.NodejsFunction;
@@ -239,6 +241,7 @@ export class LambdasConstruct extends Construct {
     this.sendEmailFn.addEventSource(
       new lambdaEventSources.SqsEventSource(this.broadcastQueue, {
         batchSize: 1,
+        maxConcurrency: props.broadcastMaxConcurrency ?? 10,
       }),
     );
 
@@ -262,6 +265,12 @@ export class LambdasConstruct extends Construct {
 
     props.table.grantReadWriteData(this.broadcastFn);
     this.broadcastQueue.grantSendMessages(this.broadcastFn);
+
+    // Role assumed by EventBridge Scheduler for scheduled broadcasts
+    this.broadcastSchedulerRole = new iam.Role(this, "BroadcastSchedulerRole", {
+      assumedBy: new iam.ServicePrincipal("scheduler.amazonaws.com"),
+    });
+    this.broadcastFn.grantInvoke(this.broadcastSchedulerRole);
 
     // ── ReplyHandlerFn (opt-in, requires replyTopic) ─────────────────
     if (props.replyTopic) {

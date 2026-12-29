@@ -89,7 +89,7 @@ describe("sendEmail", () => {
     expect(cmd.input.Destination.ToAddresses).toEqual([defaultParams.to]);
   });
 
-  it("sends HTML-only without text/plain part", async () => {
+  it("sends HTML-only without text/plain part when textBody is omitted", async () => {
     mockSend.mockResolvedValueOnce({ MessageId: "msg-1" });
 
     await sendEmail(defaultParams);
@@ -98,6 +98,17 @@ describe("sendEmail", () => {
     const body = cmd.input.Content.Simple.Body;
     expect(body.Html).toBeDefined();
     expect(body.Text).toBeUndefined();
+  });
+
+  it("includes text/plain part when textBody is provided", async () => {
+    mockSend.mockResolvedValueOnce({ MessageId: "msg-1" });
+
+    await sendEmail({ ...defaultParams, textBody: "Hello plain text" });
+
+    const cmd = mockSend.mock.calls[0][0];
+    const body = cmd.input.Content.Simple.Body;
+    expect(body.Html).toEqual({ Data: "<h1>Hello</h1>", Charset: "UTF-8" });
+    expect(body.Text).toEqual({ Data: "Hello plain text", Charset: "UTF-8" });
   });
 
   it("uses the configuration set name", async () => {

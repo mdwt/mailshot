@@ -7,7 +7,7 @@ const mockGetExecution = vi.fn();
 const mockPutExecution = vi.fn();
 const mockDeleteExecution = vi.fn();
 const mockWriteSendLog = vi.fn();
-const mockRenderTemplate = vi.fn();
+const mockRenderTemplateBundle = vi.fn();
 const mockSendEmail = vi.fn();
 const mockGenerateToken = vi.fn();
 const mockLoadDisplayNames = vi.fn();
@@ -57,7 +57,7 @@ vi.mock("../../lib/dynamo-client.js", () => ({
 }));
 
 vi.mock("../../lib/template-renderer.js", () => ({
-  renderTemplate: (...args: unknown[]) => mockRenderTemplate(...args),
+  renderTemplateBundle: (...args: unknown[]) => mockRenderTemplateBundle(...args),
   renderString: (template: string) => Promise.resolve(template),
 }));
 
@@ -99,7 +99,10 @@ beforeEach(() => {
   mockPutExecution.mockReset().mockResolvedValue(undefined);
   mockDeleteExecution.mockReset().mockResolvedValue(undefined);
   mockWriteSendLog.mockReset().mockResolvedValue(undefined);
-  mockRenderTemplate.mockReset().mockResolvedValue("<h1>Hello</h1>");
+  mockRenderTemplateBundle.mockReset().mockResolvedValue({
+    html: "<h1>Hello</h1>",
+    text: "Hello",
+  });
   mockSendEmail.mockReset().mockResolvedValue("msg-123");
   mockGenerateToken.mockReset().mockReturnValue("token-abc");
   mockLoadDisplayNames.mockReset().mockResolvedValue({});
@@ -234,8 +237,13 @@ describe("send-email handler", () => {
       const result = await handler(sendEvent);
 
       expect(result).toEqual({ sent: true, messageId: "msg-123" });
-      expect(mockRenderTemplate).toHaveBeenCalled();
-      expect(mockSendEmail).toHaveBeenCalled();
+      expect(mockRenderTemplateBundle).toHaveBeenCalled();
+      expect(mockSendEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          htmlBody: "<h1>Hello</h1>",
+          textBody: "Hello",
+        }),
+      );
       expect(mockWriteSendLog).toHaveBeenCalled();
     });
 

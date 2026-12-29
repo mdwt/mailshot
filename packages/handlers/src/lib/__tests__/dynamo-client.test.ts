@@ -72,6 +72,8 @@ const {
   getSubscriberEmailsByTag,
   batchGetSubscriberProfiles,
   scanActiveSubscribers,
+  writeBroadcastRecord,
+  markScheduledBroadcastSent,
   incrementSequenceCounter,
 } = await import("../dynamo-client.js");
 
@@ -624,5 +626,88 @@ describe("incrementSequenceCounter", () => {
   it("does nothing for unknown event types", async () => {
     await incrementSequenceCounter("TestTable", "seq-1", "weird");
     expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
+describe("writeBroadcastRecord", () => {
+  const baseParams = {
+    broadcastId: "bc-1",
+    templateKey: "broadcasts/spring",
+    subject: "Spring update",
+    sender: { fromEmail: "news@example.com", fromName: "News" },
+    audienceSize: 42,
+  };
+
+  it("writes broadcast record with default status 'sent'", async () => {
+    mockSend.mockResolvedValueOnce({});
+
+    await writeBroadcastRecord("TestTable", baseParams);
+
+    expect(mockSend).toHaveBeenCalledOnce();
+    const cmd = mockSend.mock.calls[0][0];
+    expect(cmd._type).toBe("PutItem");
+    const item = unmarshall(cmd.input.Item);
+    expect(item.PK).toBe("BROADCAST");
+    expect(item.SK).toMatch(/#bc-1$/);
+    expect(item.broadcastId).toBe("bc-1");
+    expect(item.audienceSize).toBe(42);
+    expect(item.status).toBe("sent");
+    expect(item.sentAt).toBeTruthy();
+  });
+
+  it("respects explicit status parameter", async () => {
+    mockSend.mockResolvedValueOnce({});
+
+    await writeBroadcastRecord("TestTable", { ...baseParams, status: "scheduled" });
+
+    const cmd = mockSend.mock.calls[0][0];
+    const item = unmarshall(cmd.input.Item);
+    expect(item.status).toBe("scheduled");
+  });
+});
+
+describe("markScheduledBroadcastSent", () => {
+  it("queries for scheduled broadcast and updates it to sent", async () => {
+    mockSend
+      .mockResolvedValueOnce({
+        Items: [
+          marshall({
+            PK: "BROADCAST",
+            SK: "2026-05-01T10:00:00.000Z#bc-sched",
+            broadcastId: "bc-sched",
+            status: "scheduled",
+          }),
+        ],
+      })
+      .mockResolvedValueOnce({});
+
+    const updated = await markScheduledBroadcastSent("TestTable", "bc-sched", 150);
+
+    expect(updated).toBe(true);
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    const queryCmd = mockSend.mock.calls[0][0];
+    expect(queryCmd._type).toBe("Query");
+    expect(queryCmd.input.FilterExpression).toContain("broadcastId = :bid");
+    expect(queryCmd.input.FilterExpression).toContain("#status = :scheduled");
+
+    const updateCmd = mockSend.mock.calls[1][0];
+    expect(updateCmd._type).toBe("UpdateItem");
+    expect(unmarshall(updateCmd.input.Key)).toEqual({
+      PK: "BROADCAST",
+      SK: "2026-05-01T10:00:00.000Z#bc-sched",
+    });
+    const values = unmarshall(updateCmd.input.ExpressionAttributeValues);
+    expect(values[":sent"]).toBe("sent");
+    expect(values[":audienceSize"]).toBe(150);
+    expect(values[":sentAt"]).toBeTruthy();
+  });
+
+  it("returns false when no scheduled broadcast record exists", async () => {
+    mockSend.mockResolvedValueOnce({ Items: [] });
+
+    const updated = await markScheduledBroadcastSent("TestTable", "missing-id", 10);
+
+    expect(updated).toBe(false);
+    expect(mockSend).toHaveBeenCalledOnce();
   });
 });

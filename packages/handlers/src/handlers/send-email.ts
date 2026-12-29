@@ -12,7 +12,7 @@ import {
   deleteExecution,
   writeSendLog,
 } from "../lib/dynamo-client.js";
-import { renderTemplate, renderString } from "../lib/template-renderer.js";
+import { renderTemplateBundle, renderString } from "../lib/template-renderer.js";
 import { sendEmail } from "../lib/ses-sender.js";
 import { generateToken } from "../lib/unsubscribe-token.js";
 import { loadDisplayNames, resolveDisplayNames } from "../lib/display-names.js";
@@ -201,8 +201,12 @@ async function handleSend(
     currentYear: new Date().getFullYear(),
   };
 
-  const renderContext = context as Parameters<typeof renderTemplate>[2];
-  const htmlBody = await renderTemplate(config.templateBucket, templateKey, renderContext);
+  const renderContext = context as Parameters<typeof renderTemplateBundle>[2];
+  const { html: htmlBody, text: textBody } = await renderTemplateBundle(
+    config.templateBucket,
+    templateKey,
+    renderContext,
+  );
   const renderedSubject = await renderString(subject, renderContext);
 
   const sender = event.sender;
@@ -218,6 +222,7 @@ async function handleSend(
     to: event.subscriber.email,
     subject: renderedSubject,
     htmlBody,
+    textBody,
     configurationSetName: config.sesConfigSet,
     unsubscribeUrl,
     replyToAddress: sender.replyToEmail || undefined,

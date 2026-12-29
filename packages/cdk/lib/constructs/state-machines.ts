@@ -3,6 +3,7 @@ import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as tasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import type * as lambda from "aws-cdk-lib/aws-lambda";
 import { Construct } from "constructs";
+import { pascalCase, sequenceStateMachineName } from "@mailshot/shared";
 import type {
   SequenceDefinition,
   SequenceStep,
@@ -18,13 +19,6 @@ export interface StateMachinesProps {
   sendEmailFn: lambda.IFunction;
   checkConditionFn: lambda.IFunction;
   sequences: SequenceDefinition[];
-}
-
-function pascalCase(id: string): string {
-  return id
-    .split(/[-_]/)
-    .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-    .join("");
 }
 
 export class StateMachinesConstruct extends Construct {
@@ -114,7 +108,7 @@ export class StateMachinesConstruct extends Construct {
     }
 
     return new sfn.StateMachine(this, `${prefix}Sequence`, {
-      stateMachineName: `${stackName}-${prefix}Sequence`,
+      stateMachineName: sequenceStateMachineName(stackName, def.id),
       definitionBody: sfn.DefinitionBody.fromChainable(definition),
       timeout: cdk.Duration.minutes(def.timeoutMinutes),
     });

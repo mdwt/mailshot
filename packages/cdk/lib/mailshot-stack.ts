@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import * as cdk from "aws-cdk-lib";
 import type { Construct } from "constructs";
+import { sequenceStateMachineName } from "@mailshot/shared";
 import type { MailshotConfig, SequenceDefinition } from "@mailshot/shared";
 import { StorageConstruct } from "./constructs/storage.js";
 import { LambdasConstruct } from "./constructs/lambdas.js";
@@ -76,6 +77,7 @@ export class MailshotStack extends cdk.Stack {
       dataTtlDays: config.dataTtlDays,
       broadcastFnName: `${config.stackName}-broadcast`,
       tagsFnName: `${config.stackName}-tags`,
+      broadcastMaxConcurrency: config.broadcastMaxConcurrency,
       replyForwardTo,
       handlersPath: props.handlersPath,
     });
@@ -125,14 +127,7 @@ export class MailshotStack extends cdk.Stack {
     // Grant read on state machines - construct ARNs manually to avoid circular
     // dependency between StateMachine → Lambda → StateMachine via EventBridge
     const smArns = definitions.map((d) => {
-      const name =
-        config.stackName +
-        "-" +
-        d.id
-          .split(/[-_]/)
-          .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-          .join("") +
-        "Sequence";
+      const name = sequenceStateMachineName(config.stackName, d.id);
       return this.formatArn({
         service: "states",
         resource: "stateMachine",
@@ -179,6 +174,12 @@ export class MailshotStack extends cdk.Stack {
     });
     new cdk.CfnOutput(this, "BroadcastFnName", {
       value: lambdas.broadcastFn.functionName,
+    });
+    new cdk.CfnOutput(this, "BroadcastFnArn", {
+      value: lambdas.broadcastFn.functionArn,
+    });
+    new cdk.CfnOutput(this, "BroadcastSchedulerRoleArn", {
+      value: lambdas.broadcastSchedulerRole.roleArn,
     });
     new cdk.CfnOutput(this, "TagsFnName", {
       value: lambdas.tagsFn.functionName,

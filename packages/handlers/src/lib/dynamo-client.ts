@@ -23,6 +23,8 @@ import {
   broadcastSK,
   statsPK,
   STATS_COUNTERS_SK,
+  SYSTEM_KEYS,
+  extractAttributes,
 } from "@mailshot/shared";
 import type {
   Subscriber,
@@ -32,9 +34,12 @@ import type {
   TagItem,
   SenderConfig,
   BroadcastFilters,
+  BroadcastStatus,
 } from "@mailshot/shared";
 import { createLogger } from "./logger.js";
 import { syncTags } from "./tags.js";
+
+export { SYSTEM_KEYS, extractAttributes };
 
 const logger = createLogger("dynamo-client");
 const dynamo = new DynamoDBClient({});
@@ -60,28 +65,6 @@ export async function getSubscriberProfile(
     suppressed: profile?.suppressed,
   });
   return profile;
-}
-
-const SYSTEM_KEYS = new Set([
-  "PK",
-  "SK",
-  "email",
-  "firstName",
-  "unsubscribed",
-  "suppressed",
-  "createdAt",
-  "updatedAt",
-  "tags",
-]);
-
-export function extractAttributes(profile: Record<string, unknown>): Record<string, unknown> {
-  const attrs: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(profile)) {
-    if (!SYSTEM_KEYS.has(key)) {
-      attrs[key] = value;
-    }
-  }
-  return attrs;
 }
 
 export async function upsertSubscriberProfile(
@@ -505,11 +488,14 @@ export async function writeBroadcastRecord(
     sender: SenderConfig;
     filters?: BroadcastFilters;
     audienceSize: number;
+    status?: BroadcastStatus;
   },
 ): Promise<void> {
+  const status = params.status ?? "sent";
   logger.info("Writing broadcast record", {
     broadcastId: params.broadcastId,
     audienceSize: params.audienceSize,
+    status,
   });
   const sentAt = new Date().toISOString();
   await dynamo.send(
@@ -525,12 +511,71 @@ export async function writeBroadcastRecord(
           sender: params.sender,
           filters: params.filters,
           audienceSize: params.audienceSize,
+          status,
           sentAt,
         },
         { removeUndefinedValues: true },
       ),
     }),
   );
+}
+
+export async function markScheduledBroadcastSent(
+  tableName: string,
+  broadcastId: string,
+  audienceSize: number,
+): Promise<boolean> {
+  logger.info("Marking scheduled broadcast as sent", { broadcastId, audienceSize });
+  let lastKey: Record<string, AttributeValue> | undefined;
+  let matchedSk: string | undefined;
+
+  do {
+    const result = await dynamo.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: "PK = :pk",
+        FilterExpression: "broadcastId = :bid AND #status = :scheduled",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: marshall({
+          ":pk": BROADCAST_PK,
+          ":bid": broadcastId,
+          ":scheduled": "scheduled",
+        }),
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+
+    if (result.Items && result.Items.length > 0) {
+      const record = unmarshall(result.Items[0]) as { SK?: string };
+      if (typeof record.SK === "string") {
+        matchedSk = record.SK;
+        break;
+      }
+    }
+    lastKey = result.LastEvaluatedKey;
+  } while (lastKey);
+
+  if (!matchedSk) {
+    logger.debug("No scheduled broadcast record found to update", { broadcastId });
+    return false;
+  }
+
+  const sentAt = new Date().toISOString();
+  await dynamo.send(
+    new UpdateItemCommand({
+      TableName: tableName,
+      Key: marshall({ PK: BROADCAST_PK, SK: matchedSk }),
+      UpdateExpression: "SET #status = :sent, audienceSize = :audienceSize, sentAt = :sentAt",
+      ExpressionAttributeNames: { "#status": "status" },
+      ExpressionAttributeValues: marshall({
+        ":sent": "sent",
+        ":audienceSize": audienceSize,
+        ":sentAt": sentAt,
+      }),
+    }),
+  );
+
+  return true;
 }
 
 // ── Stats counters (per sequence or broadcast) ─────────────────────────────

@@ -1,5 +1,10 @@
 import { SQSClient, SendMessageBatchCommand } from "@aws-sdk/client-sqs";
-import type { BroadcastInput, FireAndForgetInput, SubscriberProfile } from "@mailshot/shared";
+import type {
+  BroadcastInput,
+  BroadcastResult,
+  FireAndForgetInput,
+  SubscriberProfile,
+} from "@mailshot/shared";
 import { resolveConfig } from "../lib/config.js";
 import {
   getSubscriberEmailsByTag,
@@ -7,17 +12,12 @@ import {
   scanActiveSubscribers,
   extractAttributes,
   writeBroadcastRecord,
+  markScheduledBroadcastSent,
 } from "../lib/dynamo-client.js";
 import { createLogger } from "../lib/logger.js";
 
 const logger = createLogger("broadcast");
 const sqs = new SQSClient({});
-
-interface BroadcastResult {
-  broadcastId: string;
-  audienceSize: number;
-  dryRun: boolean;
-}
 
 export const handler = async (event: BroadcastInput): Promise<BroadcastResult> => {
   logger.info("Broadcast requested", {
@@ -42,14 +42,7 @@ export const handler = async (event: BroadcastInput): Promise<BroadcastResult> =
   }
 
   if (subscribers.length === 0) {
-    await writeBroadcastRecord(config.tableName, {
-      broadcastId: event.broadcastId,
-      templateKey: event.templateKey,
-      subject: event.subject,
-      sender: event.sender,
-      filters: event.filters,
-      audienceSize: 0,
-    });
+    await recordBroadcastSent(config.tableName, event, 0);
     return { broadcastId: event.broadcastId, audienceSize: 0, dryRun: false };
   }
 
@@ -91,15 +84,8 @@ export const handler = async (event: BroadcastInput): Promise<BroadcastResult> =
     );
   }
 
-  // ── Write broadcast record ──────────────────────────────────────────────
-  await writeBroadcastRecord(config.tableName, {
-    broadcastId: event.broadcastId,
-    templateKey: event.templateKey,
-    subject: event.subject,
-    sender: event.sender,
-    filters: event.filters,
-    audienceSize: subscribers.length,
-  });
+  // ── Record broadcast completion ─────────────────────────────────────────
+  await recordBroadcastSent(config.tableName, event, subscribers.length);
 
   logger.info("Broadcast sent", {
     broadcastId: event.broadcastId,
@@ -112,6 +98,29 @@ export const handler = async (event: BroadcastInput): Promise<BroadcastResult> =
     dryRun: false,
   };
 };
+
+async function recordBroadcastSent(
+  tableName: string,
+  event: BroadcastInput,
+  audienceSize: number,
+): Promise<void> {
+  if (event.scheduleName) {
+    const updated = await markScheduledBroadcastSent(tableName, event.broadcastId, audienceSize);
+    if (updated) {
+      return;
+    }
+  }
+
+  await writeBroadcastRecord(tableName, {
+    broadcastId: event.broadcastId,
+    templateKey: event.templateKey,
+    subject: event.subject,
+    sender: event.sender,
+    filters: event.filters,
+    audienceSize,
+    status: "sent",
+  });
+}
 
 async function resolveSubscribers(
   tableName: string,

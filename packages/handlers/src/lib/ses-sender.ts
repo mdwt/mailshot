@@ -9,6 +9,7 @@ export interface SendEmailParams {
   to: string;
   subject: string;
   htmlBody: string;
+  textBody?: string;
   configurationSetName: string;
   unsubscribeUrl: string;
   replyToAddress?: string;
@@ -35,6 +36,7 @@ export async function sendEmail(params: SendEmailParams): Promise<string> {
           Subject: { Data: params.subject, Charset: "UTF-8" },
           Body: {
             Html: { Data: params.htmlBody, Charset: "UTF-8" },
+            ...(params.textBody ? { Text: { Data: params.textBody, Charset: "UTF-8" } } : {}),
           },
           Headers: [
             ...(params.listUnsubscribe !== false

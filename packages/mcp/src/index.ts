@@ -1,31 +1,53 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { MailshotAdmin } from "@mailshot/sdk/admin";
+import type { BroadcastFilters, BroadcastInput } from "@mailshot/shared";
 import { z } from "zod";
 import { version } from "../package.json";
 import { resolveConfig } from "./config.js";
-import {
-  getSubscriber,
-  listSubscribers,
-  updateSubscriber,
-  deleteSubscriber,
-  unsubscribeSubscriber,
-  resubscribeSubscriber,
-} from "./tools/subscribers.js";
-import { listSuppressed, removeSuppression } from "./tools/suppression.js";
-import { getSubscriberEvents, getTemplateEvents, getSequenceEvents } from "./tools/engagement.js";
-import { listTemplates, previewTemplate, validateTemplate } from "./tools/templates.js";
-import { getFailedExecutions, getDeliveryStats } from "./tools/system.js";
-import { listSequences, exportSequence, listSequenceSubscribers } from "./tools/sequences.js";
-import { sendBroadcast, getBroadcast, listBroadcasts } from "./tools/broadcast.js";
 import { syncSkills } from "./tools/skills.js";
 
 const config = resolveConfig();
+const admin = new MailshotAdmin(config);
 
 const server = new McpServer({
   name: "mailshot",
   version,
 });
+
+function buildBroadcastPayload(params: {
+  broadcastId: string;
+  templateKey: string;
+  subject: string;
+  senderFromEmail: string;
+  senderFromName: string;
+  senderReplyToEmail?: string;
+  listUnsubscribe?: boolean;
+  filterTags?: string[];
+  filterAttributes?: Record<string, unknown>;
+}): Omit<BroadcastInput, "dryRun" | "scheduleName"> {
+  const filters: BroadcastFilters = {};
+  if (params.filterTags && params.filterTags.length > 0) {
+    filters.tags = params.filterTags;
+  }
+  if (params.filterAttributes && Object.keys(params.filterAttributes).length > 0) {
+    filters.attributes = params.filterAttributes;
+  }
+
+  return {
+    broadcastId: params.broadcastId,
+    templateKey: params.templateKey,
+    subject: params.subject,
+    sender: {
+      fromEmail: params.senderFromEmail,
+      fromName: params.senderFromName,
+      ...(params.senderReplyToEmail ? { replyToEmail: params.senderReplyToEmail } : {}),
+      ...(params.listUnsubscribe === false ? { listUnsubscribe: false } : {}),
+    },
+    ...(Object.keys(filters).length > 0 ? { filters } : {}),
+  };
+}
 
 // ── Subscriber management ──────────────────────────────────────────────────
 
@@ -36,7 +58,7 @@ server.registerTool(
     inputSchema: { email: z.string().email() },
   },
   async ({ email }) => ({
-    content: [{ type: "text", text: JSON.stringify(await getSubscriber(config, email), null, 2) }],
+    content: [{ type: "text", text: JSON.stringify(await admin.subscribers.get(email), null, 2) }],
   }),
 );
 
@@ -53,7 +75,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await listSubscribers(config, status, limit), null, 2),
+        text: JSON.stringify(await admin.subscribers.list(status, limit), null, 2),
       },
     ],
   }),
@@ -72,7 +94,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await updateSubscriber(config, email, attributes), null, 2),
+        text: JSON.stringify(await admin.subscribers.update(email, attributes), null, 2),
       },
     ],
   }),
@@ -88,7 +110,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await deleteSubscriber(config, email), null, 2),
+        text: JSON.stringify(await admin.subscribers.delete(email), null, 2),
       },
     ],
   }),
@@ -104,7 +126,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await unsubscribeSubscriber(config, email), null, 2),
+        text: JSON.stringify(await admin.subscribers.unsubscribe(email), null, 2),
       },
     ],
   }),
@@ -120,7 +142,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await resubscribeSubscriber(config, email), null, 2),
+        text: JSON.stringify(await admin.subscribers.resubscribe(email), null, 2),
       },
     ],
   }),
@@ -140,7 +162,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await listSuppressed(config, limit), null, 2),
+        text: JSON.stringify(await admin.suppression.list(limit), null, 2),
       },
     ],
   }),
@@ -156,7 +178,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await removeSuppression(config, email), null, 2),
+        text: JSON.stringify(await admin.suppression.remove(email), null, 2),
       },
     ],
   }),
@@ -181,7 +203,12 @@ server.registerTool(
       {
         type: "text",
         text: JSON.stringify(
-          await getSubscriberEvents(config, email, eventType, startDate, endDate, limit),
+          await admin.engagement.getSubscriberEvents(email, {
+            eventType,
+            startDate,
+            endDate,
+            limit,
+          }),
           null,
           2,
         ),
@@ -207,7 +234,12 @@ server.registerTool(
       {
         type: "text",
         text: JSON.stringify(
-          await getTemplateEvents(config, templateKey, eventType, startDate, endDate, limit),
+          await admin.engagement.getTemplateEvents(templateKey, {
+            eventType,
+            startDate,
+            endDate,
+            limit,
+          }),
           null,
           2,
         ),
@@ -233,7 +265,12 @@ server.registerTool(
       {
         type: "text",
         text: JSON.stringify(
-          await getSequenceEvents(config, sequenceId, eventType, startDate, endDate, limit),
+          await admin.engagement.getSequenceEvents(sequenceId, {
+            eventType,
+            startDate,
+            endDate,
+            limit,
+          }),
           null,
           2,
         ),
@@ -256,7 +293,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await listTemplates(config, prefix), null, 2),
+        text: JSON.stringify(await admin.templates.list(prefix), null, 2),
       },
     ],
   }),
@@ -275,7 +312,11 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await previewTemplate(config, templateKey, email), null, 2),
+        text: JSON.stringify(
+          await admin.templates.previewWithSubscriber(templateKey, email),
+          null,
+          2,
+        ),
       },
     ],
   }),
@@ -291,7 +332,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await validateTemplate(config, templateKey), null, 2),
+        text: JSON.stringify(await admin.templates.validate(templateKey), null, 2),
       },
     ],
   }),
@@ -310,7 +351,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await listSequences(config), null, 2),
+        text: JSON.stringify(await admin.sequences.list(), null, 2),
       },
     ],
   }),
@@ -329,7 +370,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await exportSequence(config, sequenceId), null, 2),
+        text: JSON.stringify(await admin.sequences.export(sequenceId), null, 2),
       },
     ],
   }),
@@ -349,7 +390,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await listSequenceSubscribers(config, sequenceId, limit), null, 2),
+        text: JSON.stringify(await admin.sequences.listSubscribers(sequenceId, limit), null, 2),
       },
     ],
   }),
@@ -389,37 +430,82 @@ server.registerTool(
         .describe("When true, resolves subscribers and returns count without sending"),
     },
   },
-  async ({
-    broadcastId,
-    templateKey,
-    subject,
-    senderFromEmail,
-    senderFromName,
-    senderReplyToEmail,
-    listUnsubscribe,
-    filterTags,
-    filterAttributes,
-    dryRun,
-  }) => ({
+  async ({ dryRun, ...params }) => ({
     content: [
       {
         type: "text",
         text: JSON.stringify(
-          await sendBroadcast(config, {
-            broadcastId,
-            templateKey,
-            subject,
-            senderFromEmail,
-            senderFromName,
-            senderReplyToEmail,
-            listUnsubscribe,
-            filterTags,
-            filterAttributes,
-            dryRun,
+          await admin.broadcasts.send({
+            ...buildBroadcastPayload(params),
+            ...(dryRun ? { dryRun: true } : {}),
           }),
           null,
           2,
         ),
+      },
+    ],
+  }),
+);
+
+server.registerTool(
+  "schedule_broadcast",
+  {
+    description:
+      "Schedule a one-off broadcast email for a future UTC timestamp via AWS EventBridge Scheduler. Runs a dry-run first to capture expected audience size.",
+    inputSchema: {
+      broadcastId: z.string().describe("Unique broadcast identifier (kebab-case)"),
+      templateKey: z.string().describe("S3 template key (e.g., broadcasts/product-update)"),
+      subject: z.string().describe("Email subject line (supports Liquid variables)"),
+      scheduledAt: z.string().describe("ISO 8601 UTC timestamp when the broadcast should be sent"),
+      senderFromEmail: z.string().email().describe("SES-verified sender email"),
+      senderFromName: z.string().describe("Sender display name"),
+      senderReplyToEmail: z.string().email().optional().describe("Reply-To address"),
+      listUnsubscribe: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Include List-Unsubscribe headers"),
+      filterTags: z
+        .array(z.string())
+        .optional()
+        .describe("Tags filter (AND logic - subscriber must have ALL)"),
+      filterAttributes: z
+        .record(z.unknown())
+        .optional()
+        .describe("Attribute equality filters on subscriber profiles"),
+    },
+  },
+  async ({ scheduledAt, ...params }) => ({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          await admin.broadcasts.schedule({
+            ...buildBroadcastPayload(params),
+            scheduledAt,
+          }),
+          null,
+          2,
+        ),
+      },
+    ],
+  }),
+);
+
+server.registerTool(
+  "cancel_scheduled_broadcast",
+  {
+    description:
+      "Cancel a scheduled broadcast by deleting its EventBridge Schedule and marking the record cancelled",
+    inputSchema: {
+      broadcastId: z.string().describe("The scheduled broadcast ID to cancel"),
+    },
+  },
+  async ({ broadcastId }) => ({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(await admin.broadcasts.cancelScheduled(broadcastId), null, 2),
       },
     ],
   }),
@@ -438,7 +524,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await getBroadcast(config, broadcastId), null, 2),
+        text: JSON.stringify(await admin.broadcasts.get(broadcastId), null, 2),
       },
     ],
   }),
@@ -456,7 +542,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await listBroadcasts(config, limit), null, 2),
+        text: JSON.stringify(await admin.broadcasts.list(limit), null, 2),
       },
     ],
   }),
@@ -503,7 +589,7 @@ server.registerTool(
       {
         type: "text",
         text: JSON.stringify(
-          await getFailedExecutions(config, stateMachineArn, startDate, limit),
+          await admin.sequences.getFailedExecutions(stateMachineArn, { startDate, limit }),
           null,
           2,
         ),
@@ -525,7 +611,7 @@ server.registerTool(
     content: [
       {
         type: "text",
-        text: JSON.stringify(await getDeliveryStats(config, startDate, endDate), null, 2),
+        text: JSON.stringify(await admin.engagement.getDeliveryStats(startDate, endDate), null, 2),
       },
     ],
   }),
