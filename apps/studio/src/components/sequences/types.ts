@@ -10,6 +10,8 @@ import type { StudioMode } from "@/lib/studio-context";
 
 export type SequenceDeployStatus = "deployed" | "local-only" | "deployed-only";
 
+export type SequencesStatusFilter = "all" | "deployed" | "draft";
+
 export interface SequenceListItem {
   id: string;
   dir?: string;
@@ -30,11 +32,21 @@ export interface SequenceListItem {
   localError?: string;
 }
 
+export interface SequencesListSummary {
+  totalWorkflows: number;
+  deployedCount: number;
+  draftCount: number;
+  activeSubscribers: number;
+  totalDelivered: number;
+  avgOpenRate: number;
+}
+
 export interface SequencesListResponse {
   mode: StudioMode;
   awsConfigured: boolean;
   awsError?: string;
   sequences: SequenceListItem[];
+  summary?: SequencesListSummary;
 }
 
 export interface SequenceDetailResponse {

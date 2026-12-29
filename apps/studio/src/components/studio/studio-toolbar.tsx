@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   UploadCloud,
 } from "lucide-react";
+import { getPresetDisplayName } from "./component-library";
 import type { StudioPresetSummary, StudioTemplateSummary } from "./types";
 import {
   Badge,
@@ -21,6 +22,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  InfoTooltip,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -100,8 +102,13 @@ export function StudioToolbar({
               <ChevronDown className="size-3.5 shrink-0 text-content-tertiary" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-96 w-80 overflow-y-auto">
-            <DropdownMenuLabel>Starter presets</DropdownMenuLabel>
+          <DropdownMenuContent align="start" className="max-h-[420px] w-80 overflow-y-auto">
+            <DropdownMenuLabel className="flex items-center justify-between">
+              <span>Starter presets</span>
+              <span className="font-normal text-content-tertiary tabular-nums">
+                {presets.length}
+              </span>
+            </DropdownMenuLabel>
             <DropdownMenuGroup>
               {presets.map((preset) => (
                 <DropdownMenuItem
@@ -110,7 +117,9 @@ export function StudioToolbar({
                   className="flex flex-col items-start gap-0.5 py-2"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
-                    <span className="font-medium text-content-primary">{preset.name}</span>
+                    <span className="font-medium text-content-primary">
+                      {getPresetDisplayName(preset)}
+                    </span>
                     <Badge tone="neutral" className="capitalize">
                       {preset.category}
                     </Badge>
@@ -123,12 +132,16 @@ export function StudioToolbar({
             </DropdownMenuGroup>
 
             <DropdownMenuSeparator />
-            <DropdownMenuLabel>Saved templates ({templates.length})</DropdownMenuLabel>
+            <DropdownMenuLabel className="flex items-center justify-between">
+              <span>Saved templates</span>
+              <span className="font-normal text-content-tertiary tabular-nums">
+                {templates.length}
+              </span>
+            </DropdownMenuLabel>
             <DropdownMenuGroup>
               {templates.length === 0 ? (
                 <div className="px-2 py-2.5 text-xs text-content-tertiary">
-                  No saved templates found yet. Publish a design to save it to S3 or your local
-                  project.
+                  No saved templates yet. Publish a design to save it to S3 or your local project.
                 </div>
               ) : (
                 templates.map((item) => (
@@ -142,7 +155,7 @@ export function StudioToolbar({
                         className="size-3.5 shrink-0 text-content-tertiary"
                         aria-hidden="true"
                       />
-                      <span className="truncate font-mono text-xs text-content-primary">
+                      <span className="truncate text-xs text-content-primary">
                         {item.templateKey}
                       </span>
                     </span>
@@ -157,8 +170,8 @@ export function StudioToolbar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* Editable templateKey */}
-        <label className="flex min-w-[160px] flex-1 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-sunken px-2.5 h-[30px] focus-within:border-accent focus-within:bg-surface-page sm:max-w-[230px]">
+        {/* Editable templateKey — calm recessed well */}
+        <label className="flex h-7 min-w-[160px] flex-1 items-center gap-1.5 rounded-lg bg-surface-sunken/70 px-2.5 transition-colors hover:bg-surface-hover/70 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-accent sm:max-w-[230px]">
           <span className="shrink-0 text-xs font-medium text-content-tertiary select-none">
             Key
           </span>
@@ -168,12 +181,12 @@ export function StudioToolbar({
             value={templateKey}
             onChange={(e) => onTemplateKeyChange(e.target.value)}
             placeholder="broadcasts/april-update"
-            className="w-full min-w-0 bg-transparent font-mono text-base text-content-primary placeholder:text-content-tertiary focus:outline-none pointer-fine:text-xs"
+            className="w-full min-w-0 bg-transparent text-base text-content-primary placeholder:text-content-tertiary focus:outline-none pointer-fine:text-xs"
           />
         </label>
 
-        {/* Editable subject */}
-        <label className="flex min-w-[200px] flex-[1.6] items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-sunken px-2.5 h-[30px] focus-within:border-accent focus-within:bg-surface-page">
+        {/* Editable subject — calm recessed well */}
+        <label className="flex h-7 min-w-[200px] flex-[1.6] items-center gap-1.5 rounded-lg bg-surface-sunken/70 px-2.5 transition-colors hover:bg-surface-hover/70 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-accent">
           <span className="shrink-0 text-xs font-medium text-content-tertiary select-none">
             Subject
           </span>
@@ -208,17 +221,19 @@ export function StudioToolbar({
           </PopoverTrigger>
           <PopoverContent align="end" className="w-64 p-3.5">
             <div className="flex flex-col gap-3">
-              <div>
+              <div className="flex items-center gap-1.5">
                 <p className="text-sm font-medium text-content-primary">Publish destinations</p>
-                <p className="text-xs text-content-tertiary">
-                  Writes compiled HTML, plain text, and JSON spec.
-                </p>
+                <InfoTooltip
+                  content="Writes compiled HTML, plain text, and JSON spec artifacts to each enabled target."
+                  label="About publish destinations"
+                  side="left"
+                />
               </div>
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-sunken/70 px-2.5 py-2">
                 <div className="flex flex-col">
-                  <span className="text-sm text-content-primary">AWS S3</span>
-                  <span className="text-xs text-content-tertiary">
+                  <span className="text-xs font-medium text-content-primary">AWS S3</span>
+                  <span className="text-[0.6875rem] text-content-tertiary">
                     {awsConfigured ? "Template bucket ready" : "Not configured"}
                   </span>
                 </div>
@@ -232,10 +247,10 @@ export function StudioToolbar({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-sunken/70 px-2.5 py-2">
                 <div className="flex flex-col">
-                  <span className="text-sm text-content-primary">Local project</span>
-                  <span className="text-xs text-content-tertiary">
+                  <span className="text-xs font-medium text-content-primary">Local project</span>
+                  <span className="text-[0.6875rem] text-content-tertiary">
                     {localAvailable ? "build/ & sequences/specs/" : "Cloud mode active"}
                   </span>
                 </div>

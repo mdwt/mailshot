@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { SequenceStatsCounters } from "@mailshot/shared";
 import type { SequenceInfo } from "@mailshot/sdk/admin";
+import { formatFriendlyError } from "@/lib/errors";
 import { listLocalSequences, type LocalSequenceEntry } from "@/lib/local-project";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 import { countSequenceSteps } from "@/components/sequences/sequence-helpers";
@@ -9,6 +10,7 @@ import type {
   SequenceDeployStatus,
   SequenceListItem,
   SequencesListResponse,
+  SequencesListSummary,
 } from "@/components/sequences/types";
 
 export const dynamic = "force-dynamic";
@@ -30,14 +32,13 @@ async function loadSequences(): Promise<SequencesListResponse> {
   const projectDir = getProjectDir();
   const { admin, error: configError } = tryGetAdmin();
 
-  let awsError = configError;
+  let awsError = configError ? formatFriendlyError(configError, "connect to AWS") : undefined;
 
   const [localEntries, deployedEntries] = await Promise.all([
     projectDir ? listLocalSequences(projectDir) : Promise.resolve<LocalSequenceEntry[]>([]),
     admin
       ? admin.sequences.list().catch((err: unknown) => {
-          awsError =
-            err instanceof Error ? err.message : "Failed to load deployed workflows from AWS.";
+          awsError = formatFriendlyError(err, "load deployed workflows");
           return [] as SequenceInfo[];
         })
       : Promise.resolve<SequenceInfo[]>([]),
@@ -94,11 +95,34 @@ async function loadSequences(): Promise<SequencesListResponse> {
     };
   });
 
+  let deployedCount = 0;
+  let draftCount = 0;
+  let activeSubscribers = 0;
+  let totalDelivered = 0;
+  let totalOpens = 0;
+  for (const seq of sequences) {
+    if (seq.status === "local-only") draftCount++;
+    else deployedCount++;
+    activeSubscribers += seq.activeExecutionCount;
+    totalDelivered += seq.counters.deliveryCount;
+    totalOpens += seq.counters.openCount;
+  }
+
+  const summary: SequencesListSummary = {
+    totalWorkflows: sequences.length,
+    deployedCount,
+    draftCount,
+    activeSubscribers,
+    totalDelivered,
+    avgOpenRate: totalDelivered > 0 ? totalOpens / totalDelivered : 0,
+  };
+
   return {
     mode,
     awsConfigured: admin !== null,
     awsError,
     sequences,
+    summary,
   };
 }
 

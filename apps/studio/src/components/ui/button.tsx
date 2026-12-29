@@ -18,25 +18,26 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 }
 
 const variantClasses: Record<ButtonVariant, string> = {
-  primary: "bg-accent text-accent-foreground ring-1 ring-accent hover:bg-accent-hover",
-  secondary: "bg-surface-raised text-content-primary shadow-raised hover:bg-surface-hover",
-  ghost: "bg-transparent text-content-secondary hover:bg-surface-hover hover:text-content-primary",
-  danger: "bg-surface-raised text-danger shadow-raised hover:bg-danger-soft",
-  "danger-solid": "bg-danger text-danger-foreground ring-1 ring-danger hover:bg-danger-hover",
+  primary: "bg-primary text-primary-foreground hover:bg-primary-hover",
+  secondary: "bg-surface-sunken text-content-primary hover:bg-surface-hover",
+  ghost:
+    "bg-transparent text-content-secondary hover:bg-surface-hover/80 hover:text-content-primary",
+  danger: "bg-danger-soft/75 text-danger hover:bg-danger-soft",
+  "danger-solid": "bg-danger text-danger-foreground hover:bg-danger-hover",
 };
 
 function getSizeClasses(size: ButtonSize, iconOnly: boolean, iconSide?: "left" | "right"): string {
   if (iconOnly) {
-    return size === "sm" ? "size-[30px] p-0" : "size-9 p-0";
+    return size === "sm" ? "size-7 p-0" : "size-[34px] p-0";
   }
   if (size === "sm") {
-    if (iconSide === "left") return "h-[30px] py-1.5 pl-1.5 pr-2.5 text-sm";
-    if (iconSide === "right") return "h-[30px] py-1.5 pl-2.5 pr-1.5 text-sm";
-    return "h-[30px] px-2.5 py-1.5 text-sm";
+    if (iconSide === "left") return "h-7 py-1 pl-2 pr-2.5 text-xs";
+    if (iconSide === "right") return "h-7 py-1 pl-2.5 pr-2 text-xs";
+    return "h-7 px-2.5 py-1 text-xs";
   }
-  if (iconSide === "left") return "h-9 py-2 pl-2 pr-3 text-sm";
-  if (iconSide === "right") return "h-9 py-2 pl-3 pr-2 text-sm";
-  return "h-9 px-3 py-2 text-sm";
+  if (iconSide === "left") return "h-[34px] py-1.5 pl-2.5 pr-3 text-[0.8125rem]";
+  if (iconSide === "right") return "h-[34px] py-1.5 pl-3 pr-2.5 text-[0.8125rem]";
+  return "h-[34px] px-3 py-1.5 text-[0.8125rem]";
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
@@ -60,9 +61,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 
     const baseClasses = cn(
       "relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap select-none",
-      "transition-[transform] duration-150 ease-out active:scale-[0.97]",
+      "transition-[transform,background-color,color] duration-150 ease-out active:scale-[0.97]",
       "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-      "disabled:pointer-events-none disabled:bg-surface-sunken disabled:text-content-disabled disabled:ring-0 disabled:shadow-none",
+      "disabled:pointer-events-none disabled:opacity-50",
       variantClasses[variant],
       getSizeClasses(size, iconOnly, iconSide),
       className,
@@ -93,7 +94,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         )}
         {loading && (
           <Loader2
-            className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
+            className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
             aria-hidden="true"
           />
         )}

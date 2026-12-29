@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Spec } from "@json-render/core";
 import { renderEmailSpec } from "@mailshot/email-components";
 import type { EmailBrandTheme } from "@mailshot/shared";
+import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -33,14 +34,21 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid request",
+        error: "We couldn't read the test email details.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = testSendSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       {
-        error: parsed.error.issues[0]?.message ?? "Invalid test send request.",
+        title: "Check test email details",
+        error: parsed.error.issues[0]?.message ?? "Please check the recipient and sender fields.",
         details: parsed.error.flatten(),
       },
       { status: 400 },
@@ -49,11 +57,18 @@ export async function POST(request: Request) {
 
   const { admin, error: adminError } = tryGetAdmin();
   if (!admin) {
+    const friendly = adminError
+      ? toFriendlyError(adminError, "send a test email")
+      : {
+          title: "AWS not configured",
+          message: "Connect your AWS workspace before sending test emails.",
+          action: "Open Settings to configure your stack and verified sender.",
+        };
     return NextResponse.json(
       {
-        error:
-          adminError ??
-          "AWS stack is not configured. Configure SES and AWS credentials in /settings.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: 400 },
     );
@@ -85,9 +100,12 @@ export async function POST(request: Request) {
       messageId: result.messageId,
     });
   } catch (err) {
+    const friendly = toFriendlyError(err, "send the test email");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to send test email via AWS SES.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: 500 },
     );

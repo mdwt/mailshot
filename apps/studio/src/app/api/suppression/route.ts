@@ -1,9 +1,30 @@
 import { NextResponse } from "next/server";
+import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+function parseLimit(raw: string | null, fallback = 25, max = 100): number {
+  const parsed = Number.parseInt(raw ?? String(fallback), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(1, Math.min(parsed, max));
+}
+
+function parseReason(raw: string | null): string | undefined {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "bounce" || normalized === "complaint") {
+    return normalized;
+  }
+  return undefined;
+}
+
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const query = searchParams.get("q")?.trim() || undefined;
+  const reason = parseReason(searchParams.get("reason"));
+  const limit = parseLimit(searchParams.get("limit"), 25, 100);
+  const cursor = searchParams.get("cursor")?.trim() || undefined;
+
   const { admin, missing, error } = tryGetAdmin();
   if (!admin) {
     return NextResponse.json({
@@ -11,18 +32,35 @@ export async function GET() {
       missing,
       error,
       suppressions: [],
+      nextCursor: null,
+      pageSize: limit,
     });
   }
 
   try {
-    const suppressions = await admin.suppression.list(100);
-    return NextResponse.json({ configured: true, suppressions });
+    const page = await admin.suppression.listPage({
+      limit,
+      cursor,
+      query,
+      reason,
+    });
+    return NextResponse.json({
+      configured: true,
+      suppressions: page.items,
+      nextCursor: page.nextCursor,
+      pageSize: limit,
+    });
   } catch (err) {
+    const friendly = toFriendlyError(err, "load the suppression list");
     return NextResponse.json(
       {
         configured: true,
         suppressions: [],
-        error: err instanceof Error ? err.message : "Failed to load suppression list.",
+        nextCursor: null,
+        pageSize: limit,
+        error: friendly.message,
+        title: friendly.title,
+        action: friendly.action,
       },
       { status: 500 },
     );
@@ -32,7 +70,14 @@ export async function GET() {
 export async function DELETE(request: Request) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "AWS stack not configured",
+        error: error ?? "Connect your AWS stack in Settings before managing suppression.",
+        action: "Open Settings to configure your stack.",
+      },
+      { status: 400 },
+    );
   }
 
   const { searchParams } = new URL(request.url);
@@ -49,7 +94,10 @@ export async function DELETE(request: Request) {
 
   if (!email) {
     return NextResponse.json(
-      { error: "Email address is required to remove suppression." },
+      {
+        title: "Email address required",
+        error: "Provide an email address to remove from the suppression list.",
+      },
       { status: 400 },
     );
   }
@@ -58,9 +106,12 @@ export async function DELETE(request: Request) {
     const result = await admin.suppression.remove(email);
     return NextResponse.json({ ...result, email });
   } catch (err) {
+    const friendly = toFriendlyError(err, "remove this suppression record");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to remove suppression.",
+        error: friendly.message,
+        title: friendly.title,
+        action: friendly.action,
       },
       { status: 500 },
     );

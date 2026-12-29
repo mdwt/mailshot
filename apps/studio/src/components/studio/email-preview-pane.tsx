@@ -11,10 +11,9 @@ import {
   FileJson,
   FileText,
   Layers,
-  Loader2,
   Monitor,
   Moon,
-  Plus,
+  RefreshCw,
   Search,
   Smartphone,
   Sun,
@@ -23,16 +22,19 @@ import {
 import { toast } from "sonner";
 import type { Spec } from "@json-render/core";
 import {
-  MAILSHOT_CATALOG_META,
+  EMAIL_COMPONENT_CATALOG_META,
   type CatalogComponentMeta,
 } from "@mailshot/email-components/client";
+import { ComponentLibrary } from "./component-library";
 import type { StudioRenderResult } from "./types";
 import {
   Badge,
   Button,
+  InfoTooltip,
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Skeleton,
   Tabs,
   TabsContent,
   TabsList,
@@ -43,38 +45,55 @@ import { cn } from "@/lib/utils";
 const StudioCodeEditor = dynamic(() => import("./code-editor").then((m) => m.StudioCodeEditor), {
   ssr: false,
   loading: () => (
-    <div className="flex h-full items-center justify-center bg-surface-sunken text-xs text-content-tertiary">
-      Loading editor…
+    <div className="flex h-full flex-col gap-2.5 bg-surface-sunken/70 p-4">
+      <Skeleton className="h-4 w-48" />
+      <Skeleton className="h-4 w-72" />
+      <Skeleton className="h-4 w-64" />
+      <Skeleton className="h-4 w-56" />
     </div>
   ),
 });
 
 export interface EmailPreviewPaneProps {
+  activeTemplateKey: string;
   spec: Spec | null;
   subject: string;
   rendered: StudioRenderResult;
   rendering: boolean;
+  loadingTemplate: boolean;
   renderError: string | null;
   sampleData: Record<string, unknown>;
   onSampleDataChange: (next: Record<string, unknown>) => void;
   subscriberEmail: string;
   onSubscriberEmailChange: (email: string) => void;
   onApplyJsonSpec: (spec: Spec) => void;
+  onInsertComponent: (component: CatalogComponentMeta) => void;
   onInsertComponentViaAi: (component: CatalogComponentMeta) => void;
+  onSelectPreset: (presetId: string) => void;
+  onManualRender: () => void;
+  activeTab: string;
+  onActiveTabChange: (tab: string) => void;
 }
 
 export function EmailPreviewPane({
+  activeTemplateKey,
   spec,
   subject,
   rendered,
   rendering,
+  loadingTemplate,
   renderError,
   sampleData,
   onSampleDataChange,
   subscriberEmail,
   onSubscriberEmailChange,
   onApplyJsonSpec,
+  onInsertComponent,
   onInsertComponentViaAi,
+  onSelectPreset,
+  onManualRender,
+  activeTab,
+  onActiveTabChange,
 }: EmailPreviewPaneProps) {
   const [viewport, setViewport] = React.useState<"desktop" | "mobile">("desktop");
   const [darkCanvas, setDarkCanvas] = React.useState(false);
@@ -119,8 +138,11 @@ export function EmailPreviewPane({
         setCopiedText(true);
         window.setTimeout(() => setCopiedText(false), 1500);
       }
+      toast.success(
+        kind === "html" ? "Copied HTML to clipboard." : "Copied plain text to clipboard.",
+      );
     } catch {
-      toast.error("Unable to copy to clipboard.");
+      toast.error("Couldn't copy to clipboard.");
     }
   };
 
@@ -135,8 +157,8 @@ export function EmailPreviewPane({
       onSubscriberEmailChange("");
       onSampleDataChange(parsed as Record<string, unknown>);
       toast.success("Sample Liquid data updated.");
-    } catch (err) {
-      setSampleJsonError(err instanceof Error ? err.message : "Invalid JSON syntax.");
+    } catch {
+      setSampleJsonError("Check the JSON syntax and try again.");
     }
   };
 
@@ -155,8 +177,8 @@ export function EmailPreviewPane({
       } else {
         setSpecJsonError(null);
       }
-    } catch (err) {
-      setSpecJsonError(err instanceof Error ? err.message : "Invalid JSON syntax.");
+    } catch {
+      setSpecJsonError("Check the JSON syntax for missing quotes or brackets.");
     }
   };
 
@@ -171,8 +193,8 @@ export function EmailPreviewPane({
       setSpecDirty(false);
       onApplyJsonSpec(parsed);
       toast.success("Email spec applied.");
-    } catch (err) {
-      setSpecJsonError(err instanceof Error ? err.message : "Invalid JSON syntax.");
+    } catch {
+      setSpecJsonError("Check the JSON syntax before applying.");
     }
   };
 
@@ -181,20 +203,10 @@ export function EmailPreviewPane({
       const parsed = JSON.parse(specJsonDraft);
       setSpecJsonDraft(JSON.stringify(parsed, null, 2));
       setSpecJsonError(null);
-    } catch (err) {
-      setSpecJsonError(err instanceof Error ? err.message : "Invalid JSON syntax.");
+    } catch {
+      setSpecJsonError("Fix JSON syntax errors before formatting.");
     }
   };
-
-  const standardComponents = React.useMemo(
-    () => MAILSHOT_CATALOG_META.filter((c) => c.category === "standard"),
-    [],
-  );
-
-  const marketingComponents = React.useMemo(
-    () => MAILSHOT_CATALOG_META.filter((c) => c.category === "marketing"),
-    [],
-  );
 
   const displayedHtml = htmlMode === "raw" ? rendered.rawHtml : rendered.previewHtml;
 
@@ -211,9 +223,23 @@ export function EmailPreviewPane({
   return (
     <section
       aria-label="Live email preview and inspector"
-      className="flex min-h-0 flex-1 flex-col bg-surface-page"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-page"
     >
-      <Tabs defaultValue="preview" className="flex min-h-0 flex-1 flex-col">
+      {/* Subtle indeterminate busy bar while rendering */}
+      {(rendering || loadingTemplate) && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-0 left-0 z-10 h-0.5 overflow-hidden bg-transparent"
+        >
+          <div className="studio-progress-bar h-full w-1/2 bg-accent" />
+        </div>
+      )}
+
+      <Tabs
+        value={activeTab}
+        onValueChange={onActiveTabChange}
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
         {/* Top inspector tab strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 hairline-b">
           <TabsList>
@@ -236,24 +262,29 @@ export function EmailPreviewPane({
             <TabsTrigger value="components">
               <Layers className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Components</span>
+              <span className="text-[0.6875rem] text-content-tertiary tabular-nums">
+                {EMAIL_COMPONENT_CATALOG_META.length}
+              </span>
             </TabsTrigger>
           </TabsList>
 
           <div className="flex items-center gap-2">
-            {rendering && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-content-tertiary">
-                <Loader2
-                  className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                <span>Rendering…</span>
-              </span>
-            )}
             {renderError && (
               <Badge tone="danger" leadingIcon={<AlertCircle className="size-3" />}>
                 Render error
               </Badge>
             )}
+            <Button
+              variant="ghost"
+              size="sm"
+              iconSide="left"
+              loading={rendering}
+              onClick={onManualRender}
+              aria-label="Render email preview"
+            >
+              {!rendering && <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" />}
+              <span>Render</span>
+            </Button>
           </div>
         </div>
 
@@ -269,7 +300,7 @@ export function EmailPreviewPane({
               <div
                 role="group"
                 aria-label="Preview viewport width"
-                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken p-0.5 ring-1 ring-inset ring-border-subtle"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken/70 p-0.5"
               >
                 <button
                   type="button"
@@ -322,7 +353,7 @@ export function EmailPreviewPane({
               <div
                 role="group"
                 aria-label="Liquid preview data source"
-                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken p-0.5 ring-1 ring-inset ring-border-subtle"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken/70 p-0.5"
               >
                 <button
                   type="button"
@@ -366,21 +397,22 @@ export function EmailPreviewPane({
                   </PopoverTrigger>
                   <PopoverContent align="end" className="w-80 p-3.5">
                     <div className="flex flex-col gap-2.5">
-                      <div>
+                      <div className="flex items-center gap-1.5">
                         <p className="text-sm font-medium text-content-primary">
                           Liquid sample variables
                         </p>
-                        <p className="text-xs text-content-tertiary">
-                          Used to render <span className="font-mono">{"{{ firstName }}"}</span> and
-                          custom attributes in preview.
-                        </p>
+                        <InfoTooltip
+                          content="Used to render Liquid placeholders like {{ firstName }} and custom subscriber attributes in the live preview."
+                          label="About Liquid sample variables"
+                          side="left"
+                        />
                       </div>
                       <textarea
                         aria-label="Sample Liquid JSON"
                         rows={7}
                         value={sampleJsonText}
                         onChange={(e) => setSampleJsonText(e.target.value)}
-                        className="w-full rounded-lg border border-border-strong bg-surface-page p-2 font-mono text-xs text-content-primary focus-visible:border-accent focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent"
+                        className="w-full rounded-lg bg-surface-sunken/70 p-2.5 font-mono text-xs text-content-primary focus-visible:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent"
                       />
                       {sampleJsonError && <p className="text-xs text-danger">{sampleJsonError}</p>}
                       <div className="flex justify-end">
@@ -399,10 +431,16 @@ export function EmailPreviewPane({
                     value={lookupInput}
                     onChange={(e) => setLookupInput(e.target.value)}
                     placeholder="subscriber@company.com"
-                    className="h-[30px] w-48 rounded-lg border border-border-strong bg-surface-page px-2.5 text-base text-content-primary placeholder:text-content-tertiary focus-visible:border-accent focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent pointer-fine:text-xs"
+                    className="h-7 w-48 rounded-lg bg-surface-sunken/70 px-2.5 text-base text-content-primary placeholder:text-content-tertiary focus-visible:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent pointer-fine:text-xs"
                   />
-                  <Button type="submit" variant="secondary" size="sm" iconSide="left">
-                    <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    size="sm"
+                    iconSide="left"
+                    loading={rendering}
+                  >
+                    {!rendering && <Search className="size-3.5 shrink-0" aria-hidden="true" />}
                     <span>Lookup</span>
                   </Button>
                 </form>
@@ -411,12 +449,16 @@ export function EmailPreviewPane({
           </div>
 
           {/* Rendered subject bar & subscriber lookup status */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-sunken px-4 py-2 text-xs hairline-b">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-sunken/50 px-4 py-2 text-xs hairline-b">
             <div className="flex min-w-0 items-center gap-2">
               <span className="shrink-0 font-medium text-content-tertiary">Subject</span>
-              <span className="truncate font-medium text-content-primary">
-                {rendered.renderedSubject || subject || "(No subject)"}
-              </span>
+              {loadingTemplate ? (
+                <Skeleton className="h-3.5 w-48" />
+              ) : (
+                <span className="truncate font-medium text-content-primary">
+                  {rendered.renderedSubject || subject || "(No subject)"}
+                </span>
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {rendered.subscriberFound && subscriberEmail && (
@@ -440,20 +482,37 @@ export function EmailPreviewPane({
             </div>
           )}
 
-          {/* Sandboxed iframe canvas */}
-          <div className="flex min-h-0 flex-1 justify-center overflow-auto bg-surface-sunken p-4 sm:p-6">
+          {/* Sandboxed iframe canvas (with clean skeleton while loading template) */}
+          <div className="flex min-h-0 flex-1 justify-center overflow-auto bg-surface-sunken/70 p-4 sm:p-6">
             <div
               className={cn(
-                "flex h-full min-h-[520px] w-full flex-col overflow-hidden rounded-xl border border-border-subtle bg-surface-page shadow-raised transition-[max-width] duration-200 ease-out",
+                "flex h-full min-h-[520px] w-full flex-col overflow-hidden rounded-xl bg-surface-raised shadow-raised transition-[max-width] duration-200 ease-out",
                 viewport === "desktop" ? "max-w-[640px]" : "max-w-[375px]",
               )}
             >
-              <iframe
-                title="Live email preview"
-                srcDoc={iframeSrcDoc}
-                sandbox="allow-same-origin"
-                className="h-full min-h-[520px] w-full flex-1 border-0 bg-surface-page"
-              />
+              {loadingTemplate ? (
+                <div className="flex flex-1 flex-col gap-5 p-8">
+                  <div className="flex items-center justify-between">
+                    <Skeleton className="h-5 w-28" />
+                    <Skeleton className="h-4 w-20" />
+                  </div>
+                  <Skeleton className="h-8 w-3/4" />
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-5/6" />
+                  <Skeleton className="h-40 w-full rounded-xl" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <Skeleton className="h-24 rounded-xl" />
+                    <Skeleton className="h-24 rounded-xl" />
+                  </div>
+                </div>
+              ) : (
+                <iframe
+                  title="Live email preview"
+                  srcDoc={iframeSrcDoc}
+                  sandbox="allow-same-origin"
+                  className="h-full min-h-[520px] w-full flex-1 border-0 bg-surface-page"
+                />
+              )}
             </div>
           </div>
         </TabsContent>
@@ -464,10 +523,11 @@ export function EmailPreviewPane({
           className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
         >
           <div className="flex items-center justify-between gap-2 px-4 py-2 hairline-b">
-            <div className="flex items-center gap-2 text-xs text-content-secondary tabular-nums">
-              <span>Rendered plain-text fallback</span>
-              <span className="text-content-tertiary">·</span>
-              <span>{rendered.previewText.length.toLocaleString()} chars</span>
+            <div className="flex items-center gap-3 text-xs tabular-nums">
+              <span className="text-content-secondary">Plain-text fallback</span>
+              <span className="text-content-tertiary">
+                {rendered.previewText.length.toLocaleString()} chars
+              </span>
             </div>
             <Button
               variant="secondary"
@@ -483,11 +543,19 @@ export function EmailPreviewPane({
               <span>{copiedText ? "Copied" : "Copy text"}</span>
             </Button>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto bg-surface-sunken p-4 sm:p-6">
-            <div className="mx-auto max-w-2xl rounded-xl border border-border-subtle bg-surface-page p-5">
-              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-content-primary">
-                {rendered.previewText || "(No plain-text output generated yet)"}
-              </pre>
+          <div className="min-h-0 flex-1 overflow-auto bg-surface-sunken/70 p-4 sm:p-6">
+            <div className="mx-auto max-w-2xl rounded-xl bg-surface-raised p-5 shadow-raised">
+              {loadingTemplate ? (
+                <div className="flex flex-col gap-2.5">
+                  <Skeleton className="h-4 w-1/2" />
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-5/6" />
+                </div>
+              ) : (
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-content-primary">
+                  {rendered.previewText || "(No plain-text output generated yet)"}
+                </pre>
+              )}
             </div>
           </div>
         </TabsContent>
@@ -499,9 +567,7 @@ export function EmailPreviewPane({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 hairline-b">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-content-secondary">
-                @json-render/react-email specification
-              </span>
+              <span className="text-xs text-content-secondary">JSON specification</span>
               {specJsonError ? (
                 <Badge tone="danger">Invalid JSON</Badge>
               ) : specDirty ? (
@@ -522,6 +588,7 @@ export function EmailPreviewPane({
               <Button
                 variant="secondary"
                 size="sm"
+                loading={rendering}
                 onClick={handleApplySpecJson}
                 disabled={Boolean(specJsonError) || !specJsonDraft}
               >
@@ -553,8 +620,8 @@ export function EmailPreviewPane({
                   No JSON spec attached to this template
                 </p>
                 <p className="max-w-sm text-xs text-pretty text-content-secondary">
-                  This template was loaded from raw HTML. Ask the AI designer in the left pane to
-                  generate a structured spec or choose a starter preset.
+                  This template was loaded from raw HTML. Ask the AI designer to convert it into
+                  blocks, insert a component, or switch to a starter preset.
                 </p>
               </div>
             )}
@@ -571,7 +638,7 @@ export function EmailPreviewPane({
               <div
                 role="group"
                 aria-label="HTML source mode"
-                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken p-0.5 ring-1 ring-inset ring-border-subtle"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken/70 p-0.5"
               >
                 <button
                   type="button"
@@ -624,83 +691,19 @@ export function EmailPreviewPane({
           </div>
         </TabsContent>
 
-        {/* 5. COMPONENTS TAB */}
+        {/* 5. COMPONENTS TAB (56-block library + 6 starter presets) */}
         <TabsContent
           value="components"
-          className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 data-[state=inactive]:hidden"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
         >
-          <div className="mx-auto flex max-w-4xl flex-col gap-6">
-            <div className="flex flex-col gap-1">
-              <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
-                Mailshot email components
-              </h2>
-              <p className="text-sm text-pretty text-content-secondary">
-                Pre-built, email-client-safe React Email blocks styled with your Brand kit. Click
-                any block to insert it via the AI designer.
-              </p>
-            </div>
-
-            <ComponentGroup
-              title="Standard blocks"
-              count={standardComponents.length}
-              items={standardComponents}
-              onInsert={onInsertComponentViaAi}
-            />
-
-            <ComponentGroup
-              title="Marketing blocks"
-              count={marketingComponents.length}
-              items={marketingComponents}
-              onInsert={onInsertComponentViaAi}
-            />
-          </div>
+          <ComponentLibrary
+            activeTemplateKey={activeTemplateKey}
+            onInsertComponent={onInsertComponent}
+            onInsertComponentViaAi={onInsertComponentViaAi}
+            onSelectPreset={onSelectPreset}
+          />
         </TabsContent>
       </Tabs>
     </section>
-  );
-}
-
-function ComponentGroup({
-  title,
-  count,
-  items,
-  onInsert,
-}: {
-  title: string;
-  count: number;
-  items: CatalogComponentMeta[];
-  onInsert: (item: CatalogComponentMeta) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between hairline-b pb-2">
-        <h3 className="text-sm font-medium text-content-primary">{title}</h3>
-        <span className="text-xs text-content-tertiary tabular-nums">{count} blocks</span>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {items.map((item) => (
-          <div
-            key={item.type}
-            className="flex flex-col justify-between gap-3 rounded-xl border border-border-subtle bg-surface-raised p-3.5"
-          >
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium text-content-primary">{item.label}</p>
-                <Badge tone="neutral" className="font-mono text-[0.6875rem]">
-                  {item.type}
-                </Badge>
-              </div>
-              <p className="text-xs text-pretty text-content-secondary">{item.description}</p>
-            </div>
-            <div className="flex justify-end">
-              <Button variant="secondary" size="sm" iconSide="left" onClick={() => onInsert(item)}>
-                <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>Insert via AI</span>
-              </Button>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }

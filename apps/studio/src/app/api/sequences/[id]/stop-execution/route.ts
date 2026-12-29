@@ -1,11 +1,24 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
 
+function errorResponse(err: unknown, context: string, status = 500) {
+  const friendly = toFriendlyError(err, context);
+  return NextResponse.json(
+    {
+      title: friendly.title,
+      error: friendly.message,
+      ...(friendly.action ? { action: friendly.action } : {}),
+    },
+    { status },
+  );
+}
+
 const stopExecutionSchema = z.object({
-  email: z.string().email("Valid subscriber email is required."),
+  email: z.string().email("A valid subscriber email is required."),
   executionArn: z.string().min(1, "Execution ARN is required."),
 });
 
@@ -14,21 +27,26 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const { admin, error } = tryGetAdmin();
 
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return errorResponse(
+      error ?? "AWS stack is not configured.",
+      "stop the workflow execution",
+      400,
+    );
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    return errorResponse("Invalid request payload.", "stop the workflow execution", 400);
   }
 
   const parsed = stopExecutionSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid stop execution payload." },
-      { status: 400 },
+    return errorResponse(
+      parsed.error.issues[0]?.message ?? "Invalid stop execution request.",
+      "stop the workflow execution",
+      400,
     );
   }
 
@@ -40,11 +58,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : "Failed to stop workflow execution.",
-      },
-      { status: 500 },
-    );
+    return errorResponse(err, "stop the workflow execution", 500);
   }
 }

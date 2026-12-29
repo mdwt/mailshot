@@ -13,9 +13,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  InfoTooltip,
   Input,
   Label,
 } from "@/components/ui";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 
 export interface TestSendDialogProps {
   open: boolean;
@@ -59,46 +61,55 @@ export function TestSendDialog({
       return;
     }
 
+    const recipient = to.trim();
     setError(null);
     setSending(true);
+    const toastId = toast.loading(`Sending test email to ${recipient}…`);
 
     try {
-      const response = await fetch("/api/studio/test-send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          to: to.trim(),
-          subject: subject.trim() || "Test email",
-          spec,
-          theme,
-          sender: {
-            fromEmail: fromEmail.trim(),
-            fromName: fromName.trim(),
-            replyToEmail: replyToEmail.trim() || undefined,
-          },
-          sampleData,
-        }),
-      });
-
-      const data = (await response.json()) as {
+      const data = await studioFetch<{
         ok?: boolean;
         messageId?: string;
-        error?: string;
-      };
+      }>(
+        "/api/studio/test-send",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: recipient,
+            subject: subject.trim() || "Test email",
+            spec,
+            theme,
+            sender: {
+              fromEmail: fromEmail.trim(),
+              fromName: fromName.trim(),
+              replyToEmail: replyToEmail.trim() || undefined,
+            },
+            sampleData,
+          }),
+        },
+        "send the test email",
+      );
 
-      if (!response.ok || !data.ok) {
-        setError(data.error ?? "Failed to send test email.");
+      if (!data.ok) {
+        const msg =
+          "Couldn't send the test email. Please check your sender settings and try again.";
+        setError(msg);
+        toast.error(msg, { id: toastId });
         setSending(false);
         return;
       }
 
-      toast.success(`Test email sent to ${to.trim()}.`, {
-        description: data.messageId ? `SES message ID: ${data.messageId}` : undefined,
+      toast.success(`Test email sent to ${recipient}.`, {
+        id: toastId,
+        description: data.messageId ? `Message ID: ${data.messageId}` : undefined,
       });
       setSending(false);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send test email.");
+      const msg = formatFriendlyError(err, "send the test email");
+      setError(msg);
+      toast.error(msg, { id: toastId });
       setSending(false);
     }
   };
@@ -107,16 +118,22 @@ export function TestSendDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Send test email</DialogTitle>
-          <DialogDescription>
-            Render the current email with your active Liquid variables and deliver a test copy via
-            AWS SES with a <span className="font-mono text-xs">[Test]</span> subject prefix.
+          <div className="flex items-center gap-1.5">
+            <DialogTitle>Test send</DialogTitle>
+            <InfoTooltip
+              content="Renders the current email with your active Liquid variables and sends a copy via Amazon SES with a [Test] subject prefix."
+              label="About test send"
+              side="right"
+            />
+          </div>
+          <DialogDescription className="sr-only">
+            Send a rendered test copy of the active email via Amazon SES.
           </DialogDescription>
         </DialogHeader>
 
         {!awsConfigured && (
           <div className="rounded-lg bg-warning-soft px-3 py-2.5 text-xs text-warning">
-            AWS SES is not configured yet. Add your stack variables and credentials in{" "}
+            Amazon SES isn&apos;t connected yet. Add your stack details and credentials in{" "}
             <Link href="/settings" className="font-medium underline underline-offset-2">
               Settings
             </Link>{" "}
@@ -203,7 +220,7 @@ export function TestSendDialog({
               loading={sending}
               disabled={!awsConfigured || !spec}
             >
-              Send test email
+              Test send
             </Button>
           </DialogFooter>
         </form>

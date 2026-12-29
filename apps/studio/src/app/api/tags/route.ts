@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
@@ -6,10 +7,13 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const { admin, missing, error } = tryGetAdmin();
   if (!admin) {
+    const friendly = error ? toFriendlyError(error, "load tags") : null;
     return NextResponse.json({
       configured: false,
       missing,
-      error,
+      error: friendly?.message,
+      title: friendly?.title,
+      action: friendly?.action,
       tags: [],
     });
   }
@@ -18,11 +22,14 @@ export async function GET() {
     const tags = await admin.tags.listAll();
     return NextResponse.json({ configured: true, tags });
   } catch (err) {
+    const friendly = toFriendlyError(err, "load tags");
     return NextResponse.json(
       {
         configured: true,
         tags: [],
-        error: err instanceof Error ? err.message : "Failed to load tags.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: 500 },
     );

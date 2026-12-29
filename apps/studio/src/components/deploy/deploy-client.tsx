@@ -14,12 +14,14 @@ import {
   DialogHeader,
   DialogTitle,
   EmptyState,
+  InfoTooltip,
   Input,
   Label,
   PageHeader,
   Skeleton,
   type BadgeTone,
 } from "@/components/ui";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 type PipelineStepId = "validate" | "build" | "diff" | "deploy";
@@ -122,6 +124,7 @@ function createInitialStepStates(): Record<AnyDeployStepId, StepState> {
 export function DeployClient() {
   const [meta, setMeta] = React.useState<DeployMetaResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [steps, setSteps] =
     React.useState<Record<AnyDeployStepId, StepState>>(createInitialStepStates);
   const [runningStep, setRunningStep] = React.useState<AnyDeployStepId | null>(null);
@@ -133,25 +136,33 @@ export function DeployClient() {
   const [teardownOpen, setTeardownOpen] = React.useState(false);
   const [teardownInput, setTeardownInput] = React.useState("");
 
-  React.useEffect(() => {
-    let active = true;
-    fetch("/api/deploy", { cache: "no-store" })
-      .then((res) => res.json() as Promise<DeployMetaResponse>)
-      .then((json) => {
-        if (active) setMeta(json);
-      })
-      .catch(() => {
-        toast.error("Unable to inspect deploy environment.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+  const loadMeta = React.useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const json = await studioFetch<DeployMetaResponse>(
+        "/api/deploy",
+        { cache: "no-store" },
+        "inspect deploy environment",
+      );
+      setMeta(json);
+    } catch (err) {
+      const message = formatFriendlyError(err, "inspect deploy environment");
+      setLoadError(message);
+      toast.error(message);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
+  React.useEffect(() => {
+    void loadMeta();
+  }, [loadMeta]);
+
   const executeStep = async (step: AnyDeployStepId, confirmStackName?: string) => {
+    const stepLabel = step.charAt(0).toUpperCase() + step.slice(1);
+    const toastId = toast.loading(`Running ${step}…`);
+
     setRunningStep(step);
     setSteps((prev) => ({
       ...prev,
@@ -163,17 +174,20 @@ export function DeployClient() {
     }));
 
     try {
-      const res = await fetch("/api/deploy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          step,
-          ...(confirmStackName ? { confirmStackName } : {}),
-        }),
-      });
-      const json = (await res.json()) as StepRunResult;
+      const json = await studioFetch<StepRunResult>(
+        "/api/deploy",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            step,
+            ...(confirmStackName ? { confirmStackName } : {}),
+          }),
+        },
+        `run ${step}`,
+      );
 
-      const passed = res.ok && json.ok;
+      const passed = Boolean(json.ok);
       const result: StepRunResult = {
         ok: passed,
         exitCode: json.exitCode ?? (passed ? 0 : 1),
@@ -196,16 +210,16 @@ export function DeployClient() {
       }));
 
       if (passed) {
-        toast.success(
-          `${step.charAt(0).toUpperCase() + step.slice(1)} finished in ${formatDuration(result.durationMs)}.`,
-        );
+        toast.success(`${stepLabel} finished in ${formatDuration(result.durationMs)}.`, {
+          id: toastId,
+        });
       } else {
-        toast.error(
-          json.error ??
-            `${step.charAt(0).toUpperCase() + step.slice(1)} exited with code ${result.exitCode}.`,
-        );
+        toast.error(json.error ?? `${stepLabel} exited with code ${result.exitCode}.`, {
+          id: toastId,
+        });
       }
-    } catch {
+    } catch (err) {
+      const message = formatFriendlyError(err, `run ${step}`);
       setSteps((prev) => ({
         ...prev,
         [step]: {
@@ -215,13 +229,13 @@ export function DeployClient() {
             exitCode: 1,
             step,
             stdout: "",
-            stderr: "Network error while executing command.",
+            stderr: message,
             durationMs: 0,
           },
           expanded: true,
         },
       }));
-      toast.error(`Network error running ${step}.`);
+      toast.error(message, { id: toastId });
     } finally {
       setRunningStep(null);
     }
@@ -237,44 +251,62 @@ export function DeployClient() {
   const diffReviewed = steps.diff.status === "passed";
   const isBusy = runningStep !== null;
 
+  const headerInfo =
+    meta?.mode === "local"
+      ? "Run validation, builds, CloudFormation diffs, and stack deploys directly from your local Mailshot workspace."
+      : "Infrastructure deploys run from your local Mailshot project or CI pipeline.";
+
+  const activeLogSteps = (["validate", "build", "diff", "deploy", "teardown"] as const).filter(
+    (id) => steps[id].status !== "idle",
+  );
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Deploy"
-        description={
-          meta?.mode === "local"
-            ? "Run validation, builds, CloudFormation diffs, and stack deploys directly from your local Mailshot workspace."
-            : "Infrastructure deploys run from your local Mailshot project or CI pipeline."
-        }
-        action={
-          meta && (
-            <div className="flex items-center gap-2">
-              {meta.stackName && (
-                <Badge tone="neutral" className="font-mono">
-                  {meta.stackName}
-                </Badge>
-              )}
+        info={headerInfo}
+        badge={
+          meta ? (
+            <div className="flex items-center gap-1.5">
+              {meta.stackName && <Badge tone="neutral">{meta.stackName}</Badge>}
               <Badge tone={meta.mode === "local" ? "accent" : "neutral"}>
                 {meta.mode === "local" ? "Local pipeline" : "Cloud mode"}
               </Badge>
             </div>
-          )
+          ) : undefined
         }
       />
 
-      {loading || !meta ? (
-        <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {loading && !meta ? (
+        <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading deploy pipeline">
+          <Skeleton className="h-11 w-full rounded-xl" />
+          <div className="grid grid-cols-1 divide-y divide-border-subtle hairline-t hairline-b lg:grid-cols-4 lg:divide-x lg:divide-y-0">
             {Array.from({ length: 4 }).map((_, idx) => (
-              <Skeleton key={idx} className="h-32 w-full" />
+              <div
+                key={idx}
+                className="flex flex-col gap-3 py-4 lg:px-5 lg:first:pl-0 lg:last:pr-0"
+              >
+                <Skeleton className="h-5 w-28" />
+                <Skeleton className="h-8 w-full rounded-lg" />
+              </div>
             ))}
           </div>
-          <Skeleton className="h-40 w-full" />
+          <Skeleton className="h-40 w-full rounded-xl" />
         </div>
-      ) : meta.mode !== "local" || !meta.projectDir ? (
+      ) : !meta && loadError ? (
+        <EmptyState
+          title="Unable to inspect deploy environment"
+          description={loadError}
+          action={
+            <Button variant="primary" loading={loading} onClick={() => void loadMeta()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : !meta || meta.mode !== "local" || !meta.projectDir ? (
         <EmptyState
           title="Infrastructure deploys run locally or in CI"
-          description="This Studio instance is running in Cloud mode. Run pnpm studio in your local Mailshot repository (or trigger your CI workflow) to execute CDK diff and deploy. Templates, AI Studio, broadcasts, scheduling, and subscribers continue operating live in the cloud."
+          description="This Studio instance is running in Cloud mode. Run pnpm studio in your local Mailshot repository (or trigger your CI workflow) to execute CDK diff and deploy."
           action={
             <Button variant="primary" asChild>
               <Link href="/broadcasts">Go to broadcasts</Link>
@@ -288,21 +320,21 @@ export function DeployClient() {
         />
       ) : (
         <>
-          {/* Workspace context strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-sunken px-4 py-3 text-xs">
+          {/* Borderless recessed workspace context strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-sunken/75 px-4 py-3 text-xs">
             <div className="flex min-w-0 items-center gap-2">
               <Terminal className="size-4 shrink-0 text-content-tertiary" aria-hidden="true" />
-              <span className="text-content-tertiary">Workspace:</span>
-              <code className="truncate font-mono text-content-primary">{meta.projectDir}</code>
+              <span className="text-content-tertiary">Workspace</span>
+              <span className="truncate font-medium text-content-primary">{meta.projectDir}</span>
             </div>
-            <div className="flex items-center gap-3 font-mono text-content-secondary">
+            <div className="flex items-center gap-4 text-content-secondary">
               <span>Region: {meta.region}</span>
               <span>Stack: {meta.stackName ?? "Unconfigured"}</span>
             </div>
           </div>
 
-          {/* 4-Step Pipeline Bar */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {/* Horizontal 4-column hairline-divided pipeline strip directly on canvas */}
+          <div className="grid grid-cols-1 divide-y divide-border-subtle hairline-t hairline-b lg:grid-cols-4 lg:divide-x lg:divide-y-0">
             {PIPELINE_STEPS.map((step) => {
               const state = steps[step.id];
               const badge = getStatusBadge(state.status);
@@ -313,31 +345,24 @@ export function DeployClient() {
                 <div
                   key={step.id}
                   className={cn(
-                    "flex flex-col justify-between gap-4 rounded-xl border p-4",
-                    state.status === "running"
-                      ? "border-accent bg-accent-soft/30"
-                      : "border-border-subtle bg-surface-raised shadow-raised",
+                    "flex flex-col justify-between gap-4 py-4 transition-colors duration-150 lg:px-5 lg:first:pl-0 lg:last:pr-0",
+                    state.status === "running" && "bg-accent-soft/25",
                   )}
                 >
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-medium text-content-tertiary tabular-nums">
-                        Step {step.order}
-                      </span>
-                      <Badge tone={badge.tone}>{badge.label}</Badge>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <h2 className="truncate text-sm font-semibold text-content-primary tabular-nums">
+                        {step.order}. {step.title}
+                      </h2>
+                      <InfoTooltip content={step.description} label={`About ${step.title}`} />
                     </div>
-                    <div className="flex flex-col gap-1">
-                      <h2 className="text-base font-semibold text-content-primary">{step.title}</h2>
-                      <p className="text-xs text-pretty text-content-secondary">
-                        {step.description}
-                      </p>
-                    </div>
+                    <Badge tone={badge.tone}>{badge.label}</Badge>
                   </div>
 
                   <div className="flex flex-col gap-2">
                     {state.result && (
-                      <p className="font-mono text-[0.6875rem] text-content-tertiary tabular-nums">
-                        Exit {state.result.exitCode} · {formatDuration(state.result.durationMs)}
+                      <p className="text-xs text-content-tertiary tabular-nums">
+                        Exit {state.result.exitCode} in {formatDuration(state.result.durationMs)}
                       </p>
                     )}
 
@@ -358,8 +383,8 @@ export function DeployClient() {
                           {step.actionLabel}
                         </Button>
                         {deployLocked && (
-                          <p className="text-[0.6875rem] text-content-tertiary">
-                            Run step 3 (Diff) to unlock deploy.
+                          <p className="text-xs text-content-tertiary">
+                            Run diff first to unlock deploy.
                           </p>
                         )}
                       </div>
@@ -385,120 +410,119 @@ export function DeployClient() {
             })}
           </div>
 
-          {/* Collapsible Terminal Output Logs */}
-          <section className="flex flex-col gap-3">
-            <h2 className="text-sm font-medium text-content-primary">Pipeline logs</h2>
-            {(["validate", "build", "diff", "deploy", "teardown"] as const).every(
-              (id) => steps[id].status === "idle",
-            ) ? (
-              <div className="rounded-xl border border-border-subtle bg-surface-sunken px-4 py-6 text-sm text-content-secondary">
-                Run any pipeline step above to inspect its terminal output here.
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {(["validate", "build", "diff", "deploy", "teardown"] as const).map((stepId) => {
-                  const state = steps[stepId];
-                  if (state.status === "idle") return null;
-                  const badge = getStatusBadge(state.status);
-                  const cmdLine = state.result?.command
-                    ? [state.result.command, ...(state.result.args ?? [])].join(" ")
-                    : stepId;
-                  const combinedOutput = [
-                    state.result?.stdout?.trimEnd(),
-                    state.result?.stderr?.trimEnd(),
-                  ]
-                    .filter(Boolean)
-                    .join("\n\n");
+          {/* Terminal output inside borderless recessed well */}
+          <section aria-label="Pipeline logs" className="flex flex-col gap-3">
+            <h2 className="text-sm font-semibold text-content-primary">Pipeline output</h2>
+            <div className="rounded-xl bg-surface-sunken p-4">
+              {activeLogSteps.length === 0 ? (
+                <p className="py-4 text-sm text-content-secondary">
+                  Run any pipeline step above to inspect its terminal output here.
+                </p>
+              ) : (
+                <div className="divide-y divide-border-subtle">
+                  {activeLogSteps.map((stepId) => {
+                    const state = steps[stepId];
+                    const badge = getStatusBadge(state.status);
+                    const cmdLine = state.result?.command
+                      ? [state.result.command, ...(state.result.args ?? [])].join(" ")
+                      : stepId;
+                    const combinedOutput = [
+                      state.result?.stdout?.trimEnd(),
+                      state.result?.stderr?.trimEnd(),
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n");
 
-                  return (
-                    <div
-                      key={stepId}
-                      className="overflow-hidden rounded-xl border border-border-subtle bg-surface-sunken"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleExpand(stepId)}
-                        aria-expanded={state.expanded}
-                        className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left hover:bg-surface-hover/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          {state.expanded ? (
-                            <ChevronDown
-                              className="size-4 shrink-0 text-content-tertiary"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <ChevronRight
-                              className="size-4 shrink-0 text-content-tertiary"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span className="text-sm font-medium capitalize text-content-primary">
-                            {stepId}
-                          </span>
-                          <code className="hidden truncate font-mono text-xs text-content-tertiary sm:inline">
-                            {cmdLine}
-                          </code>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-2">
-                          {state.result && (
-                            <span className="font-mono text-xs text-content-tertiary tabular-nums">
-                              {formatDuration(state.result.durationMs)}
+                    return (
+                      <div key={stepId} className="py-2 first:pt-0 last:pb-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(stepId)}
+                          aria-expanded={state.expanded}
+                          className="-mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-surface-hover/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {state.expanded ? (
+                              <ChevronDown
+                                className="size-4 shrink-0 text-content-tertiary"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRight
+                                className="size-4 shrink-0 text-content-tertiary"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="text-sm font-medium capitalize text-content-primary">
+                              {stepId}
                             </span>
-                          )}
-                          <Badge tone={badge.tone}>{badge.label}</Badge>
-                        </div>
-                      </button>
+                            <span className="hidden truncate text-xs text-content-tertiary sm:inline">
+                              {cmdLine}
+                            </span>
+                          </div>
 
-                      {state.expanded && (
-                        <div className="border-t border-border-subtle bg-surface-page p-4">
-                          {state.status === "running" ? (
-                            <p className="font-mono text-xs text-content-secondary">
-                              Executing {stepId}… waiting for process to finish.
-                            </p>
-                          ) : (
-                            <pre className="max-h-96 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-content-primary">
-                              {combinedOutput || "(no output)"}
-                            </pre>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                          <div className="flex shrink-0 items-center gap-2">
+                            {state.result && (
+                              <span className="text-xs text-content-tertiary tabular-nums">
+                                {formatDuration(state.result.durationMs)}
+                              </span>
+                            )}
+                            <Badge tone={badge.tone}>{badge.label}</Badge>
+                          </div>
+                        </button>
+
+                        {state.expanded && (
+                          <div className="mt-2 rounded-lg bg-surface-page p-4">
+                            {state.status === "running" ? (
+                              <p className="text-xs text-content-secondary">
+                                Running {stepId}… waiting for process to finish.
+                              </p>
+                            ) : (
+                              <pre className="max-h-96 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-content-primary">
+                                {combinedOutput || "(no output)"}
+                              </pre>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </section>
 
-          {/* Separated Teardown Stack Section */}
-          <section className="mt-4 flex flex-col gap-4 pt-6 hairline-t">
-            <div className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface-sunken p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-col gap-1">
-                <h2 className="text-base font-semibold text-danger">Teardown stack</h2>
-                <p className="max-w-prose text-sm text-pretty text-content-secondary">
-                  Runs <code className="font-mono">cdk destroy</code> to remove the CloudFormation
-                  stack{" "}
-                  <code className="font-mono text-content-primary">
-                    {meta.stackName ?? "(unconfigured)"}
-                  </code>{" "}
-                  and its AWS resources in {meta.region}. Active sequences will stop immediately.
-                </p>
-              </div>
-              <Button
-                variant="danger"
-                size="md"
-                iconSide="left"
-                disabled={isBusy || !meta.stackName}
-                onClick={() => {
-                  setTeardownInput("");
-                  setTeardownOpen(true);
-                }}
-              >
-                <Trash2 className="size-4 shrink-0" aria-hidden="true" />
-                Teardown stack
-              </Button>
+          {/* Calm hairline-top danger section directly on canvas */}
+          <section
+            aria-label="Teardown stack"
+            className="mt-2 flex flex-col gap-4 pt-6 hairline-t sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex flex-col gap-1">
+              <h2 className="text-base font-semibold text-danger">Teardown stack</h2>
+              <p className="max-w-prose text-sm text-pretty text-content-secondary">
+                Destroys the CloudFormation stack{" "}
+                <span className="font-medium text-content-primary">
+                  {meta.stackName ?? "(unconfigured)"}
+                </span>{" "}
+                and its AWS resources in {meta.region}. Active sequences will stop immediately.
+              </p>
             </div>
+            <Button
+              variant="danger"
+              size="md"
+              iconSide="left"
+              loading={steps.teardown.status === "running"}
+              disabled={isBusy || !meta.stackName}
+              onClick={() => {
+                setTeardownInput("");
+                setTeardownOpen(true);
+              }}
+            >
+              {steps.teardown.status !== "running" && (
+                <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+              )}
+              Teardown stack
+            </Button>
           </section>
         </>
       )}
@@ -510,10 +534,10 @@ export function DeployClient() {
             <DialogTitle>Deploy Mailshot stack</DialogTitle>
             <DialogDescription>
               You have reviewed the CloudFormation diff. Deploy changes to{" "}
-              <span className="font-mono text-content-primary">
+              <span className="font-medium text-content-primary">
                 {meta?.stackName ?? "your stack"}
               </span>{" "}
-              in <span className="font-mono">{meta?.region}</span>?
+              in {meta?.region}?
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -540,7 +564,7 @@ export function DeployClient() {
             <DialogTitle>Confirm stack teardown</DialogTitle>
             <DialogDescription>
               This destroys the AWS CloudFormation stack{" "}
-              <span className="font-mono text-content-primary">{meta?.stackName}</span>. Type the
+              <span className="font-medium text-content-primary">{meta?.stackName}</span>. Type the
               exact stack name below to confirm.
             </DialogDescription>
           </DialogHeader>
@@ -554,7 +578,6 @@ export function DeployClient() {
               value={teardownInput}
               onChange={(e) => setTeardownInput(e.target.value)}
               placeholder={meta?.stackName ?? ""}
-              className="font-mono"
             />
           </div>
 

@@ -14,7 +14,7 @@ import {
 } from "recharts";
 import type { TimeSeriesPoint } from "@mailshot/shared";
 import type { AnalyticsRangeDays } from "./types";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui";
+import { InfoTooltip, Tabs, TabsList, TabsTrigger } from "@/components/ui";
 import { formatNumber } from "@/lib/utils";
 
 interface EngagementChartProps {
@@ -53,26 +53,22 @@ const SERIES = [
   {
     key: "delivery",
     label: "Delivered",
-    color: "var(--color-content-tertiary)",
-    dotClass: "bg-content-tertiary",
+    color: "var(--accent)",
   },
   {
     key: "open",
     label: "Opens",
-    color: "var(--color-accent)",
-    dotClass: "bg-accent",
+    color: "var(--success)",
   },
   {
     key: "click",
     label: "Clicks",
-    color: "var(--color-success)",
-    dotClass: "bg-success",
+    color: "oklch(0.56 0.08 285)",
   },
   {
     key: "bounce",
     label: "Bounces",
-    color: "var(--color-danger)",
-    dotClass: "bg-danger",
+    color: "var(--danger)",
   },
 ] as const;
 
@@ -120,21 +116,26 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
 
   return (
     <section aria-label="Engagement over time" className="flex flex-col gap-4 pb-6 hairline-b">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-0.5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-1.5">
           <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
             Engagement over time
           </h2>
-          <p className="text-sm text-content-secondary">
-            Daily deliveries, opens, clicks, and bounces across the last {days} days.
-          </p>
+          <InfoTooltip
+            content={`Daily deliveries, opens, clicks, and bounces across the last ${days} days.`}
+            label="About engagement over time"
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-content-secondary">
             {SERIES.map((series) => (
               <span key={series.key} className="inline-flex items-center gap-1.5">
-                <span className={`size-2 rounded-full ${series.dotClass}`} aria-hidden="true" />
+                <span
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: series.color }}
+                  aria-hidden="true"
+                />
                 {series.label}
               </span>
             ))}
@@ -150,7 +151,7 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
       </div>
 
       {!hasActivity ? (
-        <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-border-subtle bg-surface-sunken/50 px-4 text-center text-sm text-content-tertiary">
+        <div className="flex h-64 items-center justify-center rounded-xl bg-surface-sunken/75 px-5 text-center text-sm text-content-tertiary">
           No engagement events recorded for this period and filter.
         </div>
       ) : (
@@ -192,29 +193,29 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
                   dataKey="delivery"
                   name="Delivered"
                   stackId="engagement"
-                  fill="var(--color-content-tertiary)"
-                  fillOpacity={0.55}
+                  fill="var(--accent)"
+                  fillOpacity={0.82}
                   animationDuration={220}
                 />
                 <Bar
                   dataKey="open"
                   name="Opens"
                   stackId="engagement"
-                  fill="var(--color-accent)"
+                  fill="var(--success)"
                   animationDuration={220}
                 />
                 <Bar
                   dataKey="click"
                   name="Clicks"
                   stackId="engagement"
-                  fill="var(--color-success)"
+                  fill="oklch(0.56 0.08 285)"
                   animationDuration={220}
                 />
                 <Bar
                   dataKey="bounce"
                   name="Bounces"
                   stackId="engagement"
-                  fill="var(--color-danger)"
+                  fill="var(--danger)"
                   radius={[3, 3, 0, 0]}
                   animationDuration={220}
                 />
@@ -231,7 +232,7 @@ export function EngagementChart({ data, days }: EngagementChartProps) {
                       x2="0"
                       y2="1"
                     >
-                      <stop offset="0%" stopColor={series.color} stopOpacity={0.24} />
+                      <stop offset="0%" stopColor={series.color} stopOpacity={0.22} />
                       <stop offset="100%" stopColor={series.color} stopOpacity={0.02} />
                     </linearGradient>
                   ))}

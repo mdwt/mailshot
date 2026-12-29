@@ -9,6 +9,8 @@ import type {
 import type { EmailEvent, TimeSeriesPoint } from "@mailshot/shared";
 import type { StudioMode } from "@/lib/studio-context";
 
+export type SesAccountSummary = Omit<SesStatusInfo, "identities">;
+
 export interface LocalSequenceSummary {
   id: string;
   dir: string;
@@ -36,7 +38,7 @@ export interface DashboardResponse {
   error: string | null;
   identity: CallerIdentityInfo | null;
   stack: StackStatusInfo | null;
-  ses: SesStatusInfo | null;
+  ses: SesAccountSummary | null;
   sequences: SequenceInfo[];
   broadcasts: BroadcastWithStats[];
   stats: DeliveryStatsSummary | null;

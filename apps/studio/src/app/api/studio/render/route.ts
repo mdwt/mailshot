@@ -4,6 +4,7 @@ import type { Spec } from "@json-render/core";
 import { renderEmailSpec } from "@mailshot/email-components";
 import { TemplatesService } from "@mailshot/sdk/admin";
 import { extractAttributes, type EmailBrandTheme } from "@mailshot/shared";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -47,14 +48,21 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid render request",
+        error: "We couldn't read the email data sent to preview.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = renderRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       {
-        error: "Invalid render payload.",
+        title: "Invalid email specification",
+        error: "Make sure the JSON spec includes both a root key and an elements map.",
         details: parsed.error.flatten(),
       },
       { status: 400 },
@@ -73,7 +81,10 @@ export async function POST(request: Request) {
 
   if (!spec && typeof inputHtml !== "string") {
     return NextResponse.json(
-      { error: "Provide either a valid email spec or rawHtml to render." },
+      {
+        title: "Nothing to render",
+        error: "Provide an email specification or HTML source to render a preview.",
+      },
       { status: 400 },
     );
   }
@@ -106,8 +117,7 @@ export async function POST(request: Request) {
     if (trimmedEmail) {
       if (!admin) {
         subscriberFound = false;
-        subscriberWarning =
-          "AWS stack is not configured. Using sample data instead of live DynamoDB lookup.";
+        subscriberWarning = "AWS isn't connected yet. Previewing with sample data instead.";
       } else {
         try {
           const detail = await admin.subscribers.get(trimmedEmail);
@@ -125,14 +135,11 @@ export async function POST(request: Request) {
             subscriberFound = true;
           } else {
             subscriberFound = false;
-            subscriberWarning = `Subscriber "${trimmedEmail}" was not found in DynamoDB.`;
+            subscriberWarning = `No subscriber matched "${trimmedEmail}". Showing sample data.`;
           }
         } catch (err) {
           subscriberFound = false;
-          subscriberWarning =
-            err instanceof Error
-              ? `Subscriber lookup failed: ${err.message}`
-              : "Subscriber lookup failed.";
+          subscriberWarning = formatFriendlyError(err, "look up that subscriber");
         }
       }
     }
@@ -154,9 +161,12 @@ export async function POST(request: Request) {
       subscriberData,
     });
   } catch (err) {
+    const friendly = toFriendlyError(err, "render the email preview");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to render email specification.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: 400 },
     );

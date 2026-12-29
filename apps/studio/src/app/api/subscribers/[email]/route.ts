@@ -1,12 +1,25 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
 
+const PROTECTED_KEYS = new Set([
+  "PK",
+  "SK",
+  "email",
+  "unsubscribed",
+  "suppressed",
+  "createdAt",
+  "updatedAt",
+  "tags",
+]);
+
 const patchSubscriberSchema = z.object({
   firstName: z.string().optional(),
   attributes: z.record(z.string(), z.unknown()).optional(),
+  removedAttributes: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
 });
 
@@ -15,30 +28,60 @@ const postActionSchema = z.object({
   skipTransactional: z.boolean().optional(),
 });
 
+function decodeEmailParam(rawEmail: string): string {
+  try {
+    return decodeURIComponent(rawEmail).trim().toLowerCase();
+  } catch {
+    return rawEmail.trim().toLowerCase();
+  }
+}
+
 export async function GET(_request: Request, context: { params: Promise<{ email: string }> }) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "AWS stack not configured",
+        error: error ?? "Connect your AWS stack in Settings to view subscriber profiles.",
+        action: "Open Settings to configure your stack.",
+      },
+      { status: 400 },
+    );
   }
 
   const { email: rawEmail } = await context.params;
-  const email = decodeURIComponent(rawEmail).trim().toLowerCase();
+  const email = decodeEmailParam(rawEmail);
 
   try {
-    const [detail, events] = await Promise.all([
+    const [detail, allTags] = await Promise.all([
       admin.subscribers.get(email),
-      admin.engagement.getSubscriberEvents(email, { limit: 50 }),
+      admin.tags.listAll().catch(() => []),
     ]);
 
     if (!detail.profile) {
-      return NextResponse.json({ error: `Subscriber "${email}" not found.` }, { status: 404 });
+      return NextResponse.json(
+        {
+          title: "Subscriber not found",
+          error: `No subscriber profile was found for ${email}.`,
+          action: "Check the email address or return to the subscriber directory.",
+        },
+        { status: 404 },
+      );
     }
 
-    return NextResponse.json({ detail, events });
+    return NextResponse.json({
+      profile: detail.profile,
+      executions: detail.executions,
+      suppression: detail.suppression,
+      allTags,
+    });
   } catch (err) {
+    const friendly = toFriendlyError(err, "load this subscriber profile");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to load subscriber.",
+        error: friendly.message,
+        title: friendly.title,
+        action: friendly.action,
       },
       { status: 500 },
     );
@@ -48,37 +91,59 @@ export async function GET(_request: Request, context: { params: Promise<{ email:
 export async function PATCH(request: Request, context: { params: Promise<{ email: string }> }) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "AWS stack not configured",
+        error: error ?? "Connect your AWS stack in Settings to update subscribers.",
+        action: "Open Settings to configure your stack.",
+      },
+      { status: 400 },
+    );
   }
 
   const { email: rawEmail } = await context.params;
-  const email = decodeURIComponent(rawEmail).trim().toLowerCase();
+  const email = decodeEmailParam(rawEmail);
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid request",
+        error: "The update payload could not be read.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = patchSubscriberSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid update payload." },
+      {
+        title: "Check subscriber details",
+        error: parsed.error.issues[0]?.message ?? "One or more fields are invalid.",
+      },
       { status: 400 },
     );
   }
 
-  const { firstName, attributes, tags } = parsed.data;
+  const { firstName, attributes, removedAttributes, tags } = parsed.data;
 
   try {
     const attrUpdates: Record<string, unknown> = {};
     if (firstName !== undefined) {
       attrUpdates.firstName = firstName.trim();
     }
+    if (removedAttributes) {
+      for (const key of removedAttributes) {
+        if (!key || PROTECTED_KEYS.has(key) || key === "firstName") continue;
+        attrUpdates[key] = null;
+      }
+    }
     if (attributes) {
       for (const [key, value] of Object.entries(attributes)) {
-        if (key === "tags") continue;
+        if (!key || PROTECTED_KEYS.has(key) || value === undefined) continue;
         attrUpdates[key] = value;
       }
     }
@@ -91,16 +156,21 @@ export async function PATCH(request: Request, context: { params: Promise<{ email
       await admin.tags.syncDirect(email, tags);
     }
 
-    const [detail, events] = await Promise.all([
-      admin.subscribers.get(email),
-      admin.engagement.getSubscriberEvents(email, { limit: 50 }),
-    ]);
+    const detail = await admin.subscribers.get(email);
 
-    return NextResponse.json({ updated: true, detail, events });
+    return NextResponse.json({
+      updated: true,
+      profile: detail.profile,
+      executions: detail.executions,
+      suppression: detail.suppression,
+    });
   } catch (err) {
+    const friendly = toFriendlyError(err, "update this subscriber");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to update subscriber.",
+        error: friendly.message,
+        title: friendly.title,
+        action: friendly.action,
       },
       { status: 500 },
     );
@@ -110,23 +180,39 @@ export async function PATCH(request: Request, context: { params: Promise<{ email
 export async function POST(request: Request, context: { params: Promise<{ email: string }> }) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "AWS stack not configured",
+        error: error ?? "Connect your AWS stack in Settings to update subscription status.",
+        action: "Open Settings to configure your stack.",
+      },
+      { status: 400 },
+    );
   }
 
   const { email: rawEmail } = await context.params;
-  const email = decodeURIComponent(rawEmail).trim().toLowerCase();
+  const email = decodeEmailParam(rawEmail);
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid request",
+        error: "The requested action could not be read.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = postActionSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Action must be 'unsubscribe' or 'resubscribe'." },
+      {
+        title: "Invalid action",
+        error: "Choose either unsubscribe or resubscribe.",
+      },
       { status: 400 },
     );
   }
@@ -137,15 +223,30 @@ export async function POST(request: Request, context: { params: Promise<{ email:
         email,
         parsed.data.skipTransactional ?? true,
       );
-      return NextResponse.json(result);
+      const detail = await admin.subscribers.get(email);
+      return NextResponse.json({
+        ...result,
+        profile: detail.profile,
+        executions: detail.executions,
+        suppression: detail.suppression,
+      });
     }
 
     const result = await admin.subscribers.resubscribe(email);
-    return NextResponse.json(result);
+    const detail = await admin.subscribers.get(email);
+    return NextResponse.json({
+      ...result,
+      profile: detail.profile,
+      executions: detail.executions,
+      suppression: detail.suppression,
+    });
   } catch (err) {
+    const friendly = toFriendlyError(err, "update subscription status");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to update subscription status.",
+        error: friendly.message,
+        title: friendly.title,
+        action: friendly.action,
       },
       { status: 500 },
     );
@@ -155,19 +256,29 @@ export async function POST(request: Request, context: { params: Promise<{ email:
 export async function DELETE(_request: Request, context: { params: Promise<{ email: string }> }) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "AWS stack not configured",
+        error: error ?? "Connect your AWS stack in Settings to delete subscribers.",
+        action: "Open Settings to configure your stack.",
+      },
+      { status: 400 },
+    );
   }
 
   const { email: rawEmail } = await context.params;
-  const email = decodeURIComponent(rawEmail).trim().toLowerCase();
+  const email = decodeEmailParam(rawEmail);
 
   try {
     const result = await admin.subscribers.delete(email);
     return NextResponse.json(result);
   } catch (err) {
+    const friendly = toFriendlyError(err, "delete this subscriber");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to delete subscriber.",
+        error: friendly.message,
+        title: friendly.title,
+        action: friendly.action,
       },
       { status: 500 },
     );

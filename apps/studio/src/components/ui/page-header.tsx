@@ -1,36 +1,31 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { InfoTooltip } from "@/components/ui/tooltip";
 
 export interface PageHeaderProps {
   title: string;
-  description?: string;
-  eyebrow?: string;
+  /** Optional contextual explanation shown in a quiet info tooltip next to the heading. */
+  info?: string;
+  /** Optional compact metadata badge or breadcrumb directly above or beside the title. */
+  badge?: React.ReactNode;
   action?: React.ReactNode;
   className?: string;
 }
 
-export function PageHeader({ title, description, eyebrow, action, className }: PageHeaderProps) {
+export function PageHeader({ title, info, badge, action, className }: PageHeaderProps) {
   return (
     <header
       className={cn(
-        "flex flex-col gap-4 pb-6 hairline-b sm:flex-row sm:items-end sm:justify-between",
+        "flex flex-col gap-3 pb-4 hairline-b sm:flex-row sm:items-center sm:justify-between",
         className,
       )}
     >
-      <div className="flex min-w-0 flex-col gap-1.5">
-        {eyebrow && (
-          <p className="font-mono text-xs font-medium tracking-wide text-content-tertiary uppercase">
-            {eyebrow}
-          </p>
-        )}
-        <h1 className="text-2xl font-semibold tracking-tight text-balance text-content-primary">
+      <div className="flex min-w-0 items-center gap-2">
+        <h1 className="truncate text-xl font-semibold tracking-tight text-balance text-content-primary sm:text-2xl">
           {title}
         </h1>
-        {description && (
-          <p className="max-w-prose text-base text-pretty text-content-secondary sm:text-sm">
-            {description}
-          </p>
-        )}
+        {info && <InfoTooltip content={info} label={`About ${title}`} />}
+        {badge}
       </div>
       {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
     </header>

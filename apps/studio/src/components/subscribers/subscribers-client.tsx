@@ -2,16 +2,12 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import * as TabsPrimitive from "@radix-ui/react-tabs";
+import { AlertCircle, ArrowRight, Download, Plus, RefreshCw, Upload, X } from "lucide-react";
 import { toast } from "sonner";
-import type { BulkImportResult, SubscriberDetail, TagSummary } from "@mailshot/sdk/admin";
-import type {
-  EmailEvent,
-  EmailEventType,
-  Subscriber,
-  SubscriberProfile,
-  SuppressionRecord,
-} from "@mailshot/shared";
+import type { BulkImportResult, TagSummary } from "@mailshot/sdk/admin";
+import type { Subscriber, SubscriberProfile, SuppressionRecord } from "@mailshot/shared";
 import {
   Badge,
   Button,
@@ -30,42 +26,47 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableHeaderCell,
-  TableRow,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   Textarea,
   type BadgeTone,
 } from "@/components/ui";
+import {
+  DataTable,
+  type DataTableColumnDef,
+  type RowSelectionState,
+} from "@/components/ui/data-table";
+import {
+  formatFriendlyError,
+  studioFetch,
+  toFriendlyError,
+  type FriendlyError,
+} from "@/lib/errors";
 import { cn, formatDateTime, formatNumber } from "@/lib/utils";
 
-const SYSTEM_PROFILE_KEYS = new Set([
-  "PK",
-  "SK",
-  "email",
-  "firstName",
-  "unsubscribed",
-  "suppressed",
-  "createdAt",
-  "updatedAt",
-  "tags",
-]);
-
 type StatusFilter = "all" | "active" | "unsubscribed" | "suppressed";
+type SuppressionReasonFilter = "all" | "bounce" | "complaint";
 
-interface SubscribersListResponse {
+const STATUS_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
+  { value: "unsubscribed", label: "Unsubscribed" },
+  { value: "suppressed", label: "Suppressed" },
+];
+
+const REASON_OPTIONS: Array<{ value: SuppressionReasonFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "bounce", label: "Bounce" },
+  { value: "complaint", label: "Complaint" },
+];
+
+interface SubscribersPageResponse {
   configured: boolean;
   missing?: string[];
   error?: string;
+  title?: string;
+  action?: string;
   subscribers: SubscriberProfile[];
+  nextCursor: string | null;
+  pageSize: number;
 }
 
 interface TagsResponse {
@@ -73,22 +74,15 @@ interface TagsResponse {
   tags: TagSummary[];
 }
 
-interface SuppressionResponse {
+interface SuppressionPageResponse {
   configured: boolean;
+  missing?: string[];
+  error?: string;
+  title?: string;
+  action?: string;
   suppressions: SuppressionRecord[];
-  error?: string;
-}
-
-interface SubscriberDetailResponse {
-  detail: SubscriberDetail;
-  events: EmailEvent[];
-  error?: string;
-}
-
-interface AttributeDraftRow {
-  id: string;
-  key: string;
-  value: string;
+  nextCursor: string | null;
+  pageSize: number;
 }
 
 function getProfileTags(profile: SubscriberProfile): string[] {
@@ -106,40 +100,8 @@ function getProfileStatusMeta(profile: SubscriberProfile): {
   return { label: "Active", tone: "success" };
 }
 
-function getEventTone(type: EmailEventType): BadgeTone {
-  switch (type) {
-    case "delivery":
-      return "neutral";
-    case "open":
-      return "success";
-    case "click":
-      return "accent";
-    case "reply":
-      return "accent";
-    case "bounce":
-      return "danger";
-    case "complaint":
-      return "danger";
-    default:
-      return "neutral";
-  }
-}
-
 function extractEmailFromPk(pk: string): string {
   return pk.startsWith("SUB#") ? pk.slice(4) : pk;
-}
-
-function extractCustomAttributes(profile: SubscriberProfile): AttributeDraftRow[] {
-  const rows: AttributeDraftRow[] = [];
-  for (const [key, val] of Object.entries(profile)) {
-    if (SYSTEM_PROFILE_KEYS.has(key) || val === undefined) continue;
-    rows.push({
-      id: `attr-${key}`,
-      key,
-      value: typeof val === "string" ? val : JSON.stringify(val),
-    });
-  }
-  return rows;
 }
 
 function parseDraftAttributeValue(raw: string): unknown {
@@ -162,9 +124,6 @@ function parseDraftAttributeValue(raw: string): unknown {
   return trimmed;
 }
 
-/**
- * RFC-4180 aware lightweight CSV parser handling quoted fields and escaped quotes.
- */
 function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -271,24 +230,75 @@ function parseCsvSubscribers(
   return { headers, subscribers };
 }
 
+function escapeCsvField(value: string): string {
+  if (value.includes(",") || value.includes('"') || value.includes("\n")) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function exportSubscribersCsv(rows: SubscriberProfile[]) {
+  const header = ["email", "firstName", "status", "tags", "createdAt", "updatedAt"];
+  const lines = [header.join(",")];
+  for (const row of rows) {
+    const status = row.suppressed ? "suppressed" : row.unsubscribed ? "unsubscribed" : "active";
+    const tags = getProfileTags(row).join(";");
+    lines.push(
+      [row.email ?? "", row.firstName ?? "", status, tags, row.createdAt ?? "", row.updatedAt ?? ""]
+        .map((v) => escapeCsvField(String(v)))
+        .join(","),
+    );
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  link.href = url;
+  link.download = `mailshot-subscribers-${dateStamp}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export function SubscribersClient() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = React.useState<"directory" | "suppression">("directory");
   const [configured, setConfigured] = React.useState<boolean>(true);
   const [configError, setConfigError] = React.useState<string | null>(null);
 
-  // Directory filters & data
-  const [emailInput, setEmailInput] = React.useState("");
-  const [debouncedEmail, setDebouncedEmail] = React.useState("");
+  // Directory server-side query & cursor pagination state
+  const [dirSearchInput, setDirSearchInput] = React.useState("");
+  const [debouncedDirQuery, setDebouncedDirQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("all");
   const [tagFilter, setTagFilter] = React.useState<string>("__all__");
+  const [dirPageSize, setDirPageSize] = React.useState<number>(25);
+  const [dirCursorStack, setDirCursorStack] = React.useState<Array<string | undefined>>([
+    undefined,
+  ]);
+  const [dirPageIndex, setDirPageIndex] = React.useState<number>(0);
+  const [dirNextCursor, setDirNextCursor] = React.useState<string | null>(null);
   const [subscribers, setSubscribers] = React.useState<SubscriberProfile[]>([]);
+  const [dirHasLoaded, setDirHasLoaded] = React.useState(false);
+  const [dirFetching, setDirFetching] = React.useState(false);
+  const [dirError, setDirError] = React.useState<FriendlyError | null>(null);
+  const [rowSelection, setRowSelection] = React.useState<RowSelectionState>({});
   const [tags, setTags] = React.useState<TagSummary[]>([]);
-  const [dirLoading, setDirLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
 
-  // Suppression list data
+  // Suppression server-side query & cursor pagination state
+  const [suppSearchInput, setSuppSearchInput] = React.useState("");
+  const [debouncedSuppQuery, setDebouncedSuppQuery] = React.useState("");
+  const [reasonFilter, setReasonFilter] = React.useState<SuppressionReasonFilter>("all");
+  const [suppPageSize, setSuppPageSize] = React.useState<number>(25);
+  const [suppCursorStack, setSuppCursorStack] = React.useState<Array<string | undefined>>([
+    undefined,
+  ]);
+  const [suppPageIndex, setSuppPageIndex] = React.useState<number>(0);
+  const [suppNextCursor, setSuppNextCursor] = React.useState<string | null>(null);
   const [suppressions, setSuppressions] = React.useState<SuppressionRecord[]>([]);
-  const [suppLoading, setSuppLoading] = React.useState(false);
+  const [suppHasLoaded, setSuppHasLoaded] = React.useState(false);
+  const [suppFetching, setSuppFetching] = React.useState(false);
+  const [suppError, setSuppError] = React.useState<FriendlyError | null>(null);
   const [removeSuppTarget, setRemoveSuppTarget] = React.useState<string | null>(null);
   const [removingSupp, setRemovingSupp] = React.useState(false);
 
@@ -309,98 +319,144 @@ export function SubscribersClient() {
   const [importResult, setImportResult] = React.useState<BulkImportResult | null>(null);
   const [isDraggingFile, setIsDraggingFile] = React.useState(false);
 
-  // Subscriber detail dialog
-  const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
-  const [detailLoading, setDetailLoading] = React.useState(false);
-  const [detail, setDetail] = React.useState<SubscriberDetail | null>(null);
-  const [detailEvents, setDetailEvents] = React.useState<EmailEvent[]>([]);
-  const [draftFirstName, setDraftFirstName] = React.useState("");
-  const [draftTags, setDraftTags] = React.useState<string[]>([]);
-  const [newTagInput, setNewTagInput] = React.useState("");
-  const [draftAttrs, setDraftAttrs] = React.useState<AttributeDraftRow[]>([]);
-  const [savingDetail, setSavingDetail] = React.useState(false);
-  const [togglingSub, setTogglingSub] = React.useState(false);
+  const dirFetchCounter = React.useRef(0);
+  const suppFetchCounter = React.useRef(0);
 
-  // GDPR delete confirmation dialog
-  const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false);
-  const [deleteConfirmEmail, setDeleteConfirmEmail] = React.useState("");
-  const [deletingSub, setDeletingSub] = React.useState(false);
-
-  // 300ms debounce on email search
+  // Debounce directory search (300ms)
   React.useEffect(() => {
     const handle = window.setTimeout(() => {
-      setDebouncedEmail(emailInput.trim().toLowerCase());
+      setDebouncedDirQuery(dirSearchInput.trim());
     }, 300);
     return () => window.clearTimeout(handle);
-  }, [emailInput]);
+  }, [dirSearchInput]);
+
+  // Debounce suppression search (300ms)
+  React.useEffect(() => {
+    const handle = window.setTimeout(() => {
+      setDebouncedSuppQuery(suppSearchInput.trim());
+    }, 300);
+    return () => window.clearTimeout(handle);
+  }, [suppSearchInput]);
+
+  // Reset directory cursor stack when query/filters/pageSize change
+  React.useEffect(() => {
+    setDirCursorStack([undefined]);
+    setDirPageIndex(0);
+    setRowSelection({});
+  }, [debouncedDirQuery, statusFilter, tagFilter, dirPageSize]);
+
+  // Reset suppression cursor stack when query/reason/pageSize change
+  React.useEffect(() => {
+    setSuppCursorStack([undefined]);
+    setSuppPageIndex(0);
+  }, [debouncedSuppQuery, reasonFilter, suppPageSize]);
 
   const loadTags = React.useCallback(async () => {
     try {
-      const res = await fetch("/api/tags", { cache: "no-store" });
-      const json = (await res.json()) as TagsResponse;
+      const json = await studioFetch<TagsResponse>("/api/tags", { cache: "no-store" }, "load tags");
       if (json.configured) {
         setTags(json.tags ?? []);
       }
     } catch {
-      // Non-fatal
+      // Non-fatal: tag dropdown falls back gracefully to "All tags"
     }
   }, []);
 
-  const loadDirectory = React.useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setDirLoading(true);
-      try {
-        const params = new URLSearchParams();
-        if (debouncedEmail) {
-          params.set("email", debouncedEmail);
-        } else {
-          params.set("status", statusFilter);
-          params.set("limit", "50");
-          if (tagFilter !== "__all__") {
-            params.set("tag", tagFilter);
-          }
-        }
-        const res = await fetch(`/api/subscribers?${params.toString()}`, {
-          cache: "no-store",
-        });
-        const json = (await res.json()) as SubscribersListResponse;
-        setConfigured(json.configured);
-        setConfigError(json.error ?? null);
-        setSubscribers(json.subscribers ?? []);
-      } catch {
-        toast.error("Unable to load subscribers.");
-      } finally {
-        setDirLoading(false);
-        setRefreshing(false);
+  const currentDirCursor = dirCursorStack[dirPageIndex];
+
+  const loadDirectory = React.useCallback(async () => {
+    const requestId = ++dirFetchCounter.current;
+    setDirFetching(true);
+    setDirError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("status", statusFilter);
+      params.set("limit", String(dirPageSize));
+      if (debouncedDirQuery) {
+        params.set("q", debouncedDirQuery);
       }
-    },
-    [debouncedEmail, statusFilter, tagFilter],
-  );
+      if (tagFilter !== "__all__") {
+        params.set("tag", tagFilter);
+      }
+      if (currentDirCursor) {
+        params.set("cursor", currentDirCursor);
+      }
+
+      const json = await studioFetch<SubscribersPageResponse>(
+        `/api/subscribers?${params.toString()}`,
+        { cache: "no-store" },
+        "load subscribers",
+      );
+
+      if (requestId !== dirFetchCounter.current) return;
+
+      setConfigured(json.configured);
+      setConfigError(json.error ?? null);
+      setSubscribers(json.subscribers ?? []);
+      setDirNextCursor(json.nextCursor ?? null);
+      setDirHasLoaded(true);
+    } catch (err) {
+      if (requestId !== dirFetchCounter.current) return;
+      setDirError(toFriendlyError(err, "load subscribers"));
+      setDirHasLoaded(true);
+    } finally {
+      if (requestId === dirFetchCounter.current) {
+        setDirFetching(false);
+      }
+    }
+  }, [statusFilter, dirPageSize, debouncedDirQuery, tagFilter, currentDirCursor]);
+
+  const currentSuppCursor = suppCursorStack[suppPageIndex];
 
   const loadSuppressions = React.useCallback(async () => {
-    setSuppLoading(true);
+    const requestId = ++suppFetchCounter.current;
+    setSuppFetching(true);
+    setSuppError(null);
     try {
-      const res = await fetch("/api/suppression", { cache: "no-store" });
-      const json = (await res.json()) as SuppressionResponse;
+      const params = new URLSearchParams();
+      params.set("limit", String(suppPageSize));
+      if (debouncedSuppQuery) {
+        params.set("q", debouncedSuppQuery);
+      }
+      if (reasonFilter !== "all") {
+        params.set("reason", reasonFilter);
+      }
+      if (currentSuppCursor) {
+        params.set("cursor", currentSuppCursor);
+      }
+
+      const json = await studioFetch<SuppressionPageResponse>(
+        `/api/suppression?${params.toString()}`,
+        { cache: "no-store" },
+        "load the suppression list",
+      );
+
+      if (requestId !== suppFetchCounter.current) return;
+
       if (!json.configured) {
         setConfigured(false);
         setConfigError(json.error ?? null);
       }
       setSuppressions(json.suppressions ?? []);
-    } catch {
-      toast.error("Unable to load suppression list.");
+      setSuppNextCursor(json.nextCursor ?? null);
+      setSuppHasLoaded(true);
+    } catch (err) {
+      if (requestId !== suppFetchCounter.current) return;
+      setSuppError(toFriendlyError(err, "load the suppression list"));
+      setSuppHasLoaded(true);
     } finally {
-      setSuppLoading(false);
+      if (requestId === suppFetchCounter.current) {
+        setSuppFetching(false);
+      }
     }
-  }, []);
+  }, [suppPageSize, debouncedSuppQuery, reasonFilter, currentSuppCursor]);
 
   React.useEffect(() => {
     void loadTags();
   }, [loadTags]);
 
   React.useEffect(() => {
-    void loadDirectory(false);
+    void loadDirectory();
   }, [loadDirectory]);
 
   React.useEffect(() => {
@@ -409,30 +465,60 @@ export function SubscribersClient() {
     }
   }, [activeTab, loadSuppressions]);
 
-  const handleRefresh = async () => {
-    await Promise.all([
-      loadDirectory(true),
-      loadTags(),
-      activeTab === "suppression" ? loadSuppressions() : Promise.resolve(),
-    ]);
-  };
+  const handleDirNextPage = React.useCallback(() => {
+    if (!dirNextCursor) return;
+    setDirCursorStack((prev) => {
+      const next = prev.slice(0, dirPageIndex + 1);
+      next.push(dirNextCursor);
+      return next;
+    });
+    setDirPageIndex((prev) => prev + 1);
+    setRowSelection({});
+  }, [dirNextCursor, dirPageIndex]);
+
+  const handleDirPrevPage = React.useCallback(() => {
+    if (dirPageIndex <= 0) return;
+    setDirPageIndex((prev) => prev - 1);
+    setRowSelection({});
+  }, [dirPageIndex]);
+
+  const handleSuppNextPage = React.useCallback(() => {
+    if (!suppNextCursor) return;
+    setSuppCursorStack((prev) => {
+      const next = prev.slice(0, suppPageIndex + 1);
+      next.push(suppNextCursor);
+      return next;
+    });
+    setSuppPageIndex((prev) => prev + 1);
+  }, [suppNextCursor, suppPageIndex]);
+
+  const handleSuppPrevPage = React.useCallback(() => {
+    if (suppPageIndex <= 0) return;
+    setSuppPageIndex((prev) => prev - 1);
+  }, [suppPageIndex]);
 
   // Add subscriber handler
   const handleAddSubscriber = async (event: React.FormEvent) => {
     event.preventDefault();
     setAddError(null);
 
+    const normalizedEmail = addEmail.trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes("@")) {
+      setAddError("Enter a valid email address.");
+      return;
+    }
+
     let parsedAttrs: Record<string, unknown> | undefined;
     if (addAttrsJson.trim()) {
       try {
         const parsed: unknown = JSON.parse(addAttrsJson);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          setAddError("Attributes must be a valid JSON object.");
+          setAddError('Custom attributes must be a JSON object, such as {"plan": "pro"}.');
           return;
         }
         parsedAttrs = parsed as Record<string, unknown>;
       } catch {
-        setAddError("Attributes JSON could not be parsed.");
+        setAddError("Custom attributes must be valid JSON.");
         return;
       }
     }
@@ -443,33 +529,36 @@ export function SubscribersClient() {
       .filter(Boolean);
 
     setAddSaving(true);
+    const toastId = toast.loading(`Saving ${normalizedEmail}…`);
     try {
-      const res = await fetch("/api/subscribers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          subscriber: {
-            email: addEmail.trim().toLowerCase(),
-            firstName: addFirstName.trim(),
-            ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
-            ...(parsedAttrs ? { attributes: parsedAttrs } : {}),
-          },
-        }),
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setAddError(json.error ?? "Failed to save subscriber.");
-        return;
-      }
-      toast.success(`Saved ${addEmail.trim().toLowerCase()}.`);
+      await studioFetch<{ email: string }>(
+        "/api/subscribers",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subscriber: {
+              email: normalizedEmail,
+              firstName: addFirstName.trim(),
+              ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
+              ...(parsedAttrs ? { attributes: parsedAttrs } : {}),
+            },
+          }),
+        },
+        "add this subscriber",
+      );
+
+      toast.success(`Saved ${normalizedEmail}.`, { id: toastId });
       setAddOpen(false);
       setAddEmail("");
       setAddFirstName("");
       setAddTags("");
       setAddAttrsJson("");
-      await Promise.all([loadDirectory(true), loadTags()]);
-    } catch {
-      setAddError("Network error while saving subscriber.");
+      await Promise.all([loadDirectory(), loadTags()]);
+    } catch (err) {
+      const msg = formatFriendlyError(err, "add this subscriber");
+      setAddError(msg);
+      toast.error(msg, { id: toastId });
     } finally {
       setAddSaving(false);
     }
@@ -505,221 +594,251 @@ export function SubscribersClient() {
     if (csvPreview.subscribers.length === 0) return;
     setImporting(true);
     setImportResult(null);
+    const totalCount = csvPreview.subscribers.length;
+    const toastId = toast.loading(
+      `Importing ${formatNumber(totalCount)} ${totalCount === 1 ? "subscriber" : "subscribers"}…`,
+    );
     try {
-      const res = await fetch("/api/subscribers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subscribers: csvPreview.subscribers }),
-      });
-      const json = (await res.json()) as BulkImportResult & { error?: string };
-      if (!res.ok) {
-        toast.error(json.error ?? "Bulk import failed.");
-        return;
-      }
-      setImportResult({
-        imported: json.imported ?? 0,
-        failed: json.failed ?? [],
-      });
-      toast.success(`Imported ${formatNumber(json.imported ?? 0)} subscribers.`);
-      await Promise.all([loadDirectory(true), loadTags()]);
-    } catch {
-      toast.error("Network error during CSV import.");
+      const json = await studioFetch<BulkImportResult>(
+        "/api/subscribers",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subscribers: csvPreview.subscribers }),
+        },
+        "import subscribers",
+      );
+
+      const importedCount = json.imported ?? 0;
+      const failedList = json.failed ?? [];
+      setImportResult({ imported: importedCount, failed: failedList });
+      toast.success(
+        failedList.length > 0
+          ? `Imported ${formatNumber(importedCount)} subscribers (${formatNumber(failedList.length)} skipped).`
+          : `Imported ${formatNumber(importedCount)} subscribers.`,
+        { id: toastId },
+      );
+      await Promise.all([loadDirectory(), loadTags()]);
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "import subscribers"), { id: toastId });
     } finally {
       setImporting(false);
     }
   };
 
-  // Open subscriber detail
-  const openDetail = async (email: string) => {
-    setSelectedEmail(email);
-    setDetail(null);
-    setDetailEvents([]);
-    setDetailLoading(true);
-    try {
-      const res = await fetch(`/api/subscribers/${encodeURIComponent(email)}`, {
-        cache: "no-store",
-      });
-      const json = (await res.json()) as SubscriberDetailResponse;
-      if (!res.ok || !json.detail?.profile) {
-        toast.error(json.error ?? "Unable to load subscriber details.");
-        setSelectedEmail(null);
-        return;
-      }
-      setDetail(json.detail);
-      setDetailEvents(json.events ?? []);
-      setDraftFirstName(json.detail.profile.firstName ?? "");
-      setDraftTags(getProfileTags(json.detail.profile));
-      setDraftAttrs(extractCustomAttributes(json.detail.profile));
-      setNewTagInput("");
-    } catch {
-      toast.error("Unable to load subscriber details.");
-      setSelectedEmail(null);
-    } finally {
-      setDetailLoading(false);
-    }
-  };
-
-  const addDraftTag = () => {
-    const t = newTagInput.trim();
-    if (!t) return;
-    if (!draftTags.includes(t)) {
-      setDraftTags((prev) => [...prev, t]);
-    }
-    setNewTagInput("");
-  };
-
-  const handleSaveDetail = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!selectedEmail) return;
-    setSavingDetail(true);
-
-    const attributes: Record<string, unknown> = {};
-    for (const row of draftAttrs) {
-      const k = row.key.trim();
-      if (!k || SYSTEM_PROFILE_KEYS.has(k)) continue;
-      attributes[k] = parseDraftAttributeValue(row.value);
-    }
-
-    try {
-      const res = await fetch(`/api/subscribers/${encodeURIComponent(selectedEmail)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          firstName: draftFirstName,
-          attributes,
-          tags: draftTags,
-        }),
-      });
-      const json = (await res.json()) as SubscriberDetailResponse;
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to update subscriber.");
-        return;
-      }
-      if (json.detail) {
-        setDetail(json.detail);
-        if (json.detail.profile) {
-          setDraftFirstName(json.detail.profile.firstName ?? "");
-          setDraftTags(getProfileTags(json.detail.profile));
-          setDraftAttrs(extractCustomAttributes(json.detail.profile));
-        }
-      }
-      toast.success("Subscriber profile updated.");
-      await Promise.all([loadDirectory(true), loadTags()]);
-    } catch {
-      toast.error("Network error while updating subscriber.");
-    } finally {
-      setSavingDetail(false);
-    }
-  };
-
-  const handleToggleSubscription = async () => {
-    if (!selectedEmail || !detail?.profile) return;
-    const action = detail.profile.unsubscribed ? "resubscribe" : "unsubscribe";
-    setTogglingSub(true);
-    try {
-      const res = await fetch(`/api/subscribers/${encodeURIComponent(selectedEmail)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
-      });
-      const json = (await res.json()) as {
-        error?: string;
-        executionsStopped?: number;
-      };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to update subscription status.");
-        return;
-      }
-      toast.success(
-        action === "unsubscribe"
-          ? `Unsubscribed ${selectedEmail}.`
-          : `Resubscribed ${selectedEmail}.`,
-      );
-      await Promise.all([openDetail(selectedEmail), loadDirectory(true)]);
-    } catch {
-      toast.error("Network error updating subscription status.");
-    } finally {
-      setTogglingSub(false);
-    }
-  };
-
-  const handleConfirmGdprDelete = async () => {
-    if (!selectedEmail || deleteConfirmEmail.trim().toLowerCase() !== selectedEmail) {
-      return;
-    }
-    setDeletingSub(true);
-    try {
-      const res = await fetch(`/api/subscribers/${encodeURIComponent(selectedEmail)}`, {
-        method: "DELETE",
-      });
-      const json = (await res.json()) as {
-        error?: string;
-        itemCount?: number;
-      };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to delete subscriber.");
-        return;
-      }
-      toast.success(
-        `Erased ${selectedEmail} (${formatNumber(json.itemCount ?? 0)} records deleted).`,
-      );
-      setDeleteDialogOpen(false);
-      setDeleteConfirmEmail("");
-      setSelectedEmail(null);
-      await Promise.all([loadDirectory(true), loadTags()]);
-    } catch {
-      toast.error("Network error deleting subscriber.");
-    } finally {
-      setDeletingSub(false);
-    }
-  };
-
   const handleConfirmRemoveSuppression = async () => {
     if (!removeSuppTarget) return;
+    const targetEmail = removeSuppTarget;
     setRemovingSupp(true);
+    const toastId = toast.loading(`Removing suppression for ${targetEmail}…`);
     try {
-      const res = await fetch(`/api/suppression?email=${encodeURIComponent(removeSuppTarget)}`, {
-        method: "DELETE",
-      });
-      const json = (await res.json()) as {
-        error?: string;
-        sesCleared?: boolean;
-      };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to remove suppression.");
-        return;
-      }
+      const json = await studioFetch<{ sesCleared?: boolean }>(
+        `/api/suppression?email=${encodeURIComponent(targetEmail)}`,
+        { method: "DELETE" },
+        "remove suppression",
+      );
       toast.success(
         json.sesCleared
-          ? `Removed ${removeSuppTarget} from Mailshot and SES suppression lists.`
-          : `Removed ${removeSuppTarget} from Mailshot suppression list.`,
+          ? `Removed ${targetEmail} from Mailshot and SES suppression lists.`
+          : `Removed ${targetEmail} from the Mailshot suppression list.`,
+        { id: toastId },
       );
       setRemoveSuppTarget(null);
-      await Promise.all([loadSuppressions(), loadDirectory(true)]);
-    } catch {
-      toast.error("Network error removing suppression.");
+      await Promise.all([loadSuppressions(), loadDirectory()]);
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "remove suppression"), { id: toastId });
     } finally {
       setRemovingSupp(false);
     }
   };
 
+  const directoryColumns = React.useMemo<DataTableColumnDef<SubscriberProfile>[]>(
+    () => [
+      {
+        id: "select",
+        enableSorting: false,
+        header: ({ table }) => (
+          <input
+            type="checkbox"
+            aria-label="Select all subscribers on this page"
+            checked={table.getIsAllRowsSelected()}
+            ref={(el) => {
+              if (el) el.indeterminate = table.getIsSomeRowsSelected();
+            }}
+            onChange={table.getToggleAllRowsSelectedHandler()}
+            className="size-3.5 cursor-pointer rounded border-border-strong accent-primary align-middle"
+          />
+        ),
+        cell: ({ row }) => (
+          <input
+            type="checkbox"
+            data-row-click-stop="true"
+            aria-label={`Select ${row.original.email}`}
+            checked={row.getIsSelected()}
+            onChange={row.getToggleSelectedHandler()}
+            className="size-3.5 cursor-pointer rounded border-border-strong accent-primary align-middle"
+          />
+        ),
+      },
+      {
+        id: "subscriber",
+        header: "Subscriber",
+        cell: ({ row }) => {
+          const profile = row.original;
+          return (
+            <div className="flex min-w-0 flex-col">
+              <span className="truncate font-sans font-medium text-content-primary">
+                {profile.email}
+              </span>
+              {profile.firstName ? (
+                <span className="truncate text-xs text-content-secondary">{profile.firstName}</span>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row }) => {
+          const status = getProfileStatusMeta(row.original);
+          return <Badge tone={status.tone}>{status.label}</Badge>;
+        },
+      },
+      {
+        id: "tags",
+        header: "Tags",
+        cell: ({ row }) => {
+          const profileTags = getProfileTags(row.original);
+          if (profileTags.length === 0) {
+            return <span className="text-content-tertiary">—</span>;
+          }
+          const visible = profileTags.slice(0, 3);
+          const remaining = profileTags.length - visible.length;
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {visible.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center rounded-md bg-surface-sunken px-2 py-0.5 text-xs text-content-secondary"
+                >
+                  {tag}
+                </span>
+              ))}
+              {remaining > 0 && (
+                <span className="text-xs text-content-tertiary tabular-nums">+{remaining}</span>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: "updatedAt",
+        header: "Updated",
+        cell: ({ row }) => (
+          <span
+            className="whitespace-nowrap font-sans text-xs text-content-secondary tabular-nums"
+            title={formatDateTime(row.original.updatedAt)}
+          >
+            {formatDateTime(row.original.updatedAt, { includeTime: false })}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        header: "",
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <Link
+            href={`/subscribers/${encodeURIComponent(row.original.email)}`}
+            data-row-click-stop="true"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            Profile
+            <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+          </Link>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const suppressionColumns = React.useMemo<DataTableColumnDef<SuppressionRecord>[]>(
+    () => [
+      {
+        id: "email",
+        header: "Email",
+        cell: ({ row }) => {
+          const email = extractEmailFromPk(row.original.PK);
+          return (
+            <Link
+              href={`/subscribers/${encodeURIComponent(email)}`}
+              className="font-sans font-medium text-content-primary hover:text-accent hover:underline"
+            >
+              {email}
+            </Link>
+          );
+        },
+      },
+      {
+        id: "reason",
+        header: "Reason",
+        cell: ({ row }) => (
+          <Badge tone="danger">
+            {row.original.reason === "complaint" ? "Complaint" : "Bounce"}
+          </Badge>
+        ),
+      },
+      {
+        id: "recordedAt",
+        header: "Suppressed",
+        cell: ({ row }) => (
+          <span className="whitespace-nowrap font-sans text-xs text-content-secondary tabular-nums">
+            {formatDateTime(row.original.recordedAt)}
+          </span>
+        ),
+      },
+      {
+        id: "detail",
+        header: "Detail",
+        cell: ({ row }) => (
+          <span className="text-xs text-content-secondary">{row.original.bounceType || "—"}</span>
+        ),
+      },
+      {
+        id: "actions",
+        header: "",
+        meta: { align: "right" },
+        cell: ({ row }) => {
+          const email = extractEmailFromPk(row.original.PK);
+          return (
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={removingSupp && removeSuppTarget === email}
+              onClick={() => setRemoveSuppTarget(email)}
+            >
+              Remove
+            </Button>
+          );
+        },
+      },
+    ],
+    [removingSupp, removeSuppTarget],
+  );
+
+  const hasActiveDirFilters =
+    debouncedDirQuery.length > 0 || statusFilter !== "all" || tagFilter !== "__all__";
+
+  const hasActiveSuppFilters = debouncedSuppQuery.length > 0 || reasonFilter !== "all";
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Subscribers"
-        description="Search profiles, manage tags and custom attributes, import CSV lists, and review suppressed addresses."
+        info="Search contacts, inspect subscriber profiles, manage tags, and review suppression."
         action={
           <>
-            <Button
-              variant="secondary"
-              size="md"
-              iconSide="left"
-              loading={refreshing}
-              onClick={() => void handleRefresh()}
-            >
-              {!refreshing && <RefreshCw className="size-4 shrink-0" aria-hidden="true" />}
-              Refresh
-            </Button>
             <Button
               variant="secondary"
               size="md"
@@ -732,7 +851,7 @@ export function SubscribersClient() {
                 setImportOpen(true);
               }}
             >
-              <Upload className="size-4 shrink-0" aria-hidden="true" />
+              <Upload className="size-3.5 shrink-0" aria-hidden="true" />
               Import CSV
             </Button>
             <Button
@@ -745,7 +864,7 @@ export function SubscribersClient() {
                 setAddOpen(true);
               }}
             >
-              <Plus className="size-4 shrink-0" aria-hidden="true" />
+              <Plus className="size-3.5 shrink-0" aria-hidden="true" />
               Add subscriber
             </Button>
           </>
@@ -766,298 +885,400 @@ export function SubscribersClient() {
           }
         />
       ) : (
-        <Tabs
+        <TabsPrimitive.Root
           value={activeTab}
           onValueChange={(val) => setActiveTab(val === "suppression" ? "suppression" : "directory")}
           className="flex flex-col gap-5"
         >
-          <TabsList>
-            <TabsTrigger value="directory">Directory</TabsTrigger>
-            <TabsTrigger value="suppression">
-              Suppression list
-              {suppressions.length > 0 && (
-                <span className="ml-1 text-xs text-content-tertiary tabular-nums">
-                  {formatNumber(suppressions.length)}
-                </span>
-              )}
-            </TabsTrigger>
-          </TabsList>
-
-          {/* Directory Tab */}
-          <TabsContent value="directory" className="flex flex-col gap-5">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setDebouncedEmail(emailInput.trim().toLowerCase());
-              }}
-              className="grid grid-cols-1 gap-3 sm:grid-cols-12"
+          <TabsPrimitive.List
+            aria-label="Subscriber views"
+            className="flex items-center gap-6 hairline-b"
+          >
+            <TabsPrimitive.Trigger
+              value="directory"
+              className="relative -mb-px inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent pb-2.5 text-sm font-medium text-content-secondary transition-colors hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent data-[state=active]:border-content-primary data-[state=active]:text-content-primary"
             >
-              <div className="flex flex-col gap-1.5 sm:col-span-6">
-                <Label htmlFor="sub-search-email">Exact email lookup</Label>
-                <Input
-                  id="sub-search-email"
-                  type="email"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="alice@example.com"
-                  leadingIcon={<Search className="size-4 shrink-0" />}
-                  trailingAction={
-                    emailInput ? (
+              Directory
+            </TabsPrimitive.Trigger>
+            <TabsPrimitive.Trigger
+              value="suppression"
+              className="relative -mb-px inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent pb-2.5 text-sm font-medium text-content-secondary transition-colors hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent data-[state=active]:border-content-primary data-[state=active]:text-content-primary"
+            >
+              Suppression
+            </TabsPrimitive.Trigger>
+          </TabsPrimitive.List>
+
+          {/* Directory tab */}
+          <TabsPrimitive.Content
+            value="directory"
+            className="flex flex-col gap-4 focus:outline-none"
+          >
+            {dirError && (
+              <div
+                role="alert"
+                className="flex flex-col gap-2 rounded-xl bg-danger-soft/75 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
+                  <div className="flex flex-col gap-0.5">
+                    <p className="font-medium text-content-primary">{dirError.title}</p>
+                    <p className="text-xs text-content-secondary">
+                      {dirError.message}
+                      {dirError.action ? ` ${dirError.action}` : ""}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={dirFetching}
+                  onClick={() => void loadDirectory()}
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+
+            <DataTable
+              ariaLabel="Subscribers directory"
+              columns={directoryColumns}
+              data={subscribers}
+              isLoading={!dirHasLoaded && dirFetching}
+              isFetching={dirHasLoaded && dirFetching}
+              skeletonRows={8}
+              searchValue={dirSearchInput}
+              onSearchChange={setDirSearchInput}
+              searchPlaceholder="Search email or name…"
+              filters={
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Filter by status"
+                    className="inline-flex flex-wrap items-center gap-1"
+                  >
+                    {STATUS_OPTIONS.map((opt) => {
+                      const active = statusFilter === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setStatusFilter(opt.value)}
+                          className={cn(
+                            "inline-flex h-8 cursor-pointer items-center rounded-lg px-2.5 text-xs font-medium transition-colors",
+                            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                            active
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-surface-sunken text-content-secondary hover:bg-surface-hover hover:text-content-primary",
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="w-40">
+                    <Select value={tagFilter} onValueChange={setTagFilter}>
+                      <SelectTrigger aria-label="Filter by tag">
+                        <SelectValue placeholder="All tags" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__all__">All tags</SelectItem>
+                        {tags.map((item) => (
+                          <SelectItem key={item.tag} value={item.tag}>
+                            {item.tag} ({formatNumber(item.count)})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              }
+              actions={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label="Refresh subscribers"
+                  loading={dirFetching && dirHasLoaded}
+                  onClick={() => {
+                    void loadDirectory();
+                    void loadTags();
+                  }}
+                >
+                  {!(dirFetching && dirHasLoaded) && (
+                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                  )}
+                </Button>
+              }
+              getRowId={(row) => row.email}
+              rowSelection={rowSelection}
+              onRowSelectionChange={setRowSelection}
+              bulkActions={(selectedRows) => (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    iconSide="left"
+                    onClick={() => {
+                      exportSubscribersCsv(selectedRows);
+                      toast.success(
+                        `Exported ${formatNumber(selectedRows.length)} ${selectedRows.length === 1 ? "subscriber" : "subscribers"} to CSV.`,
+                      );
+                    }}
+                  >
+                    <Download className="size-3.5 shrink-0" aria-hidden="true" />
+                    Export selected CSV
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRowSelection({})}>
+                    Clear selection
+                  </Button>
+                </>
+              )}
+              onRowClick={(row) => {
+                router.push(`/subscribers/${encodeURIComponent(row.email)}`);
+              }}
+              pagination={{
+                mode: "cursor",
+                pageIndex: dirPageIndex,
+                pageSize: dirPageSize,
+                hasNextPage: Boolean(dirNextCursor),
+                hasPreviousPage: dirPageIndex > 0,
+                onNextPage: handleDirNextPage,
+                onPreviousPage: handleDirPrevPage,
+                onPageSizeChange: setDirPageSize,
+                pageSizeOptions: [15, 25, 50, 100],
+                itemCount: subscribers.length,
+              }}
+              emptyState={
+                hasActiveDirFilters ? (
+                  <EmptyState
+                    title="No matching subscribers"
+                    description="No contacts match your current search or filter settings."
+                    action={
                       <Button
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
-                        iconOnly
-                        aria-label="Clear search"
                         onClick={() => {
-                          setEmailInput("");
-                          setDebouncedEmail("");
+                          setDirSearchInput("");
+                          setStatusFilter("all");
+                          setTagFilter("__all__");
                         }}
                       >
-                        <X className="size-3.5 shrink-0" aria-hidden="true" />
+                        Clear filters
                       </Button>
-                    ) : undefined
-                  }
-                />
-              </div>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    title="No subscribers yet"
+                    description="Add your first contact or import a CSV list to start sending."
+                    action={
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        iconSide="left"
+                        onClick={() => {
+                          setAddError(null);
+                          setAddOpen(true);
+                        }}
+                      >
+                        <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                        Add subscriber
+                      </Button>
+                    }
+                    secondaryAction={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        iconSide="left"
+                        onClick={() => {
+                          setCsvText("");
+                          setDefaultTagsInput("");
+                          setImportResult(null);
+                          setImportOpen(true);
+                        }}
+                      >
+                        <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                        Import CSV
+                      </Button>
+                    }
+                  />
+                )
+              }
+            />
+          </TabsPrimitive.Content>
 
-              <div className="flex flex-col gap-1.5 sm:col-span-3">
-                <Label htmlFor="sub-status-filter">Status</Label>
-                <Select
-                  value={statusFilter}
-                  onValueChange={(v) => setStatusFilter(v as StatusFilter)}
-                  disabled={Boolean(debouncedEmail)}
+          {/* Suppression tab */}
+          <TabsPrimitive.Content
+            value="suppression"
+            className="flex flex-col gap-4 focus:outline-none"
+          >
+            {suppError && (
+              <div
+                role="alert"
+                className="flex flex-col gap-2 rounded-xl bg-danger-soft/75 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
+                  <div className="flex flex-col gap-0.5">
+                    <p className="font-medium text-content-primary">{suppError.title}</p>
+                    <p className="text-xs text-content-secondary">
+                      {suppError.message}
+                      {suppError.action ? ` ${suppError.action}` : ""}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={suppFetching}
+                  onClick={() => void loadSuppressions()}
                 >
-                  <SelectTrigger id="sub-status-filter">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All statuses</SelectItem>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="unsubscribed">Unsubscribed</SelectItem>
-                    <SelectItem value="suppressed">Suppressed</SelectItem>
-                  </SelectContent>
-                </Select>
+                  Try again
+                </Button>
               </div>
+            )}
 
-              <div className="flex flex-col gap-1.5 sm:col-span-3">
-                <Label htmlFor="sub-tag-filter">Tag</Label>
-                <Select
-                  value={tagFilter}
-                  onValueChange={setTagFilter}
-                  disabled={Boolean(debouncedEmail)}
+            <DataTable
+              ariaLabel="Suppression list"
+              columns={suppressionColumns}
+              data={suppressions}
+              isLoading={!suppHasLoaded && suppFetching}
+              isFetching={suppHasLoaded && suppFetching}
+              skeletonRows={6}
+              searchValue={suppSearchInput}
+              onSearchChange={setSuppSearchInput}
+              searchPlaceholder="Search suppressed email…"
+              filters={
+                <div
+                  role="group"
+                  aria-label="Filter by suppression reason"
+                  className="inline-flex flex-wrap items-center gap-1"
                 >
-                  <SelectTrigger id="sub-tag-filter">
-                    <SelectValue placeholder="All tags" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__all__">All tags</SelectItem>
-                    {tags.map((t) => (
-                      <SelectItem key={t.tag} value={t.tag}>
-                        {t.tag} ({formatNumber(t.count)})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </form>
-
-            {dirLoading ? (
-              <div className="flex flex-col gap-3">
-                {Array.from({ length: 5 }).map((_, idx) => (
-                  <Skeleton key={idx} className="h-12 w-full" />
-                ))}
-              </div>
-            ) : subscribers.length === 0 ? (
-              <EmptyState
-                title={
-                  debouncedEmail
-                    ? `No subscriber found for ${debouncedEmail}`
-                    : "No matching subscribers"
-                }
-                description={
-                  debouncedEmail
-                    ? "Exact email lookup returned no profile in DynamoDB. Check spelling or add this subscriber."
-                    : "Try clearing filters, or add subscribers individually or via CSV import."
-                }
-                action={
-                  debouncedEmail || statusFilter !== "all" || tagFilter !== "__all__" ? (
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        setEmailInput("");
-                        setDebouncedEmail("");
-                        setStatusFilter("all");
-                        setTagFilter("__all__");
-                      }}
-                    >
-                      Reset filters
-                    </Button>
-                  ) : (
-                    <Button variant="primary" iconSide="left" onClick={() => setAddOpen(true)}>
-                      <Plus className="size-4 shrink-0" aria-hidden="true" />
-                      Add subscriber
-                    </Button>
-                  )
-                }
-              />
-            ) : (
-              <TableContainer>
-                <Table>
-                  <TableHead>
-                    <TableRow>
-                      <TableHeaderCell>Email</TableHeaderCell>
-                      <TableHeaderCell>First name</TableHeaderCell>
-                      <TableHeaderCell>Status</TableHeaderCell>
-                      <TableHeaderCell>Tags</TableHeaderCell>
-                      <TableHeaderCell>Created</TableHeaderCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {subscribers.map((sub) => {
-                      const statusMeta = getProfileStatusMeta(sub);
-                      const subTags = getProfileTags(sub);
-                      return (
-                        <TableRow
-                          key={sub.PK}
-                          onClick={() => void openDetail(sub.email)}
-                          className="cursor-pointer hover:bg-surface-hover/60"
-                        >
-                          <TableCell className="font-mono text-xs text-content-primary">
-                            {sub.email}
-                          </TableCell>
-                          <TableCell className="text-content-primary">
-                            {sub.firstName || "—"}
-                          </TableCell>
-                          <TableCell>
-                            <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
-                          </TableCell>
-                          <TableCell>
-                            {subTags.length === 0 ? (
-                              <span className="text-content-tertiary">—</span>
-                            ) : (
-                              <div className="flex flex-wrap gap-1">
-                                {subTags.slice(0, 4).map((tag) => (
-                                  <Badge key={tag} tone="neutral">
-                                    {tag}
-                                  </Badge>
-                                ))}
-                                {subTags.length > 4 && (
-                                  <Badge tone="neutral">+{subTags.length - 4}</Badge>
-                                )}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-content-secondary tabular-nums">
-                            {formatDateTime(sub.createdAt, {
-                              includeTime: false,
-                            })}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )}
-          </TabsContent>
-
-          {/* Suppression List Tab */}
-          <TabsContent value="suppression" className="flex flex-col gap-5">
-            {suppLoading ? (
-              <div className="flex flex-col gap-3">
-                {Array.from({ length: 4 }).map((_, idx) => (
-                  <Skeleton key={idx} className="h-12 w-full" />
-                ))}
-              </div>
-            ) : suppressions.length === 0 ? (
-              <EmptyState
-                title="Suppression list is clear"
-                description="Hard bounces and spam complaints are automatically recorded here to protect your SES sender reputation."
-              />
-            ) : (
-              <TableContainer>
-                <Table>
-                  <TableHead>
-                    <TableRow>
-                      <TableHeaderCell>Email</TableHeaderCell>
-                      <TableHeaderCell>Reason</TableHeaderCell>
-                      <TableHeaderCell>Bounce type</TableHeaderCell>
-                      <TableHeaderCell>Recorded</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Actions</TableHeaderCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {suppressions.map((rec) => {
-                      const email = extractEmailFromPk(rec.PK);
-                      return (
-                        <TableRow key={rec.PK}>
-                          <TableCell className="font-mono text-xs text-content-primary">
-                            {email}
-                          </TableCell>
-                          <TableCell>
-                            <Badge tone={rec.reason === "complaint" ? "danger" : "warning"}>
-                              {rec.reason === "complaint" ? "Complaint" : "Bounce"}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-content-secondary">
-                            {rec.bounceType ?? "—"}
-                          </TableCell>
-                          <TableCell className="text-content-secondary tabular-nums">
-                            {formatDateTime(rec.recordedAt)}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              onClick={() => setRemoveSuppTarget(email)}
-                            >
-                              Remove suppression
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )}
-          </TabsContent>
-        </Tabs>
+                  {REASON_OPTIONS.map((opt) => {
+                    const active = reasonFilter === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setReasonFilter(opt.value)}
+                        className={cn(
+                          "inline-flex h-8 cursor-pointer items-center rounded-lg px-2.5 text-xs font-medium transition-colors",
+                          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                          active
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-surface-sunken text-content-secondary hover:bg-surface-hover hover:text-content-primary",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              }
+              actions={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label="Refresh suppression list"
+                  loading={suppFetching && suppHasLoaded}
+                  onClick={() => void loadSuppressions()}
+                >
+                  {!(suppFetching && suppHasLoaded) && (
+                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                  )}
+                </Button>
+              }
+              pagination={{
+                mode: "cursor",
+                pageIndex: suppPageIndex,
+                pageSize: suppPageSize,
+                hasNextPage: Boolean(suppNextCursor),
+                hasPreviousPage: suppPageIndex > 0,
+                onNextPage: handleSuppNextPage,
+                onPreviousPage: handleSuppPrevPage,
+                onPageSizeChange: setSuppPageSize,
+                pageSizeOptions: [15, 25, 50, 100],
+                itemCount: suppressions.length,
+              }}
+              emptyState={
+                hasActiveSuppFilters ? (
+                  <EmptyState
+                    title="No matching suppressed addresses"
+                    description="No suppression records match your current search or reason filter."
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setSuppSearchInput("");
+                          setReasonFilter("all");
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    title="No suppressed addresses"
+                    description="Addresses that hard bounce or file spam complaints appear here automatically so future emails are skipped."
+                  />
+                )
+              }
+            />
+          </TabsPrimitive.Content>
+        </TabsPrimitive.Root>
       )}
 
       {/* Add Subscriber Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>Add subscriber</DialogTitle>
             <DialogDescription>
-              Create or update a subscriber profile in DynamoDB along with tags and custom LiquidJS
-              attributes.
+              Create a new contact or update an existing address in your directory.
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleAddSubscriber} className="flex flex-col gap-4">
+          <form onSubmit={(e) => void handleAddSubscriber(e)} className="flex flex-col gap-4">
+            {addError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg bg-danger-soft/75 px-3 py-2.5 text-xs text-danger"
+              >
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>{addError}</span>
+              </div>
+            )}
+
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="add-sub-email" required>
-                Email address
+                Email
               </Label>
               <Input
                 id="add-sub-email"
                 type="email"
+                required
+                autoFocus
+                placeholder="alex@example.com"
                 value={addEmail}
                 onChange={(e) => setAddEmail(e.target.value)}
-                placeholder="alex@company.com"
-                required
               />
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="add-sub-firstname">First name</Label>
+              <Label htmlFor="add-sub-first-name">First name</Label>
               <Input
-                id="add-sub-firstname"
+                id="add-sub-first-name"
+                type="text"
+                placeholder="Alex"
                 value={addFirstName}
                 onChange={(e) => setAddFirstName(e.target.value)}
-                placeholder="Alex"
               />
             </div>
 
@@ -1067,9 +1288,10 @@ export function SubscribersClient() {
               </Label>
               <Input
                 id="add-sub-tags"
+                type="text"
+                placeholder="newsletter, beta"
                 value={addTags}
                 onChange={(e) => setAddTags(e.target.value)}
-                placeholder="newsletter, beta, pro"
               />
             </div>
 
@@ -1079,24 +1301,23 @@ export function SubscribersClient() {
               </Label>
               <Textarea
                 id="add-sub-attrs"
+                rows={3}
+                placeholder='{"plan": "pro", "company": "Acme"}'
                 value={addAttrsJson}
                 onChange={(e) => setAddAttrsJson(e.target.value)}
-                placeholder='{"plan": "pro", "company": "Acme"}'
-                className="font-mono text-xs"
               />
             </div>
 
-            {addError && (
-              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
-                {addError}
-              </p>
-            )}
-
             <DialogFooter>
-              <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={addSaving}>
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={addSaving}
+                onClick={() => setAddOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" loading={addSaving}>
+              <Button variant="primary" type="submit" loading={addSaving}>
                 Save subscriber
               </Button>
             </DialogFooter>
@@ -1110,14 +1331,13 @@ export function SubscribersClient() {
           <DialogHeader>
             <DialogTitle>Import subscribers from CSV</DialogTitle>
             <DialogDescription>
-              Drop a <code className="font-mono">.csv</code> file or paste CSV rows with an{" "}
-              <code className="font-mono">email</code> header. Extra columns become custom
-              attributes.
+              Include an email header column. Optional columns such as firstName, tags, and custom
+              fields are imported automatically.
             </DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-4">
-            <div
+            <label
               onDragOver={(e) => {
                 e.preventDefault();
                 setIsDraggingFile(true);
@@ -1130,47 +1350,40 @@ export function SubscribersClient() {
                 if (file) handleCsvFile(file);
               }}
               className={cn(
-                "flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center",
-                isDraggingFile
-                  ? "border-accent bg-accent-soft/40"
-                  : "border-border-strong bg-surface-sunken/60",
+                "flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl bg-surface-sunken/70 px-4 py-5 text-center transition-colors",
+                isDraggingFile ? "bg-accent-soft/70 text-accent" : "hover:bg-surface-hover/70",
               )}
             >
-              <div className="flex flex-col gap-0.5">
-                <p className="text-sm font-medium text-content-primary">Drop a CSV file here</p>
-                <p className="text-xs text-content-secondary">
-                  Example headers: <code className="font-mono">email,firstName,plan,tags</code>
-                </p>
-              </div>
-              <label className="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-lg bg-surface-raised px-2.5 text-sm font-medium text-content-primary shadow-raised hover:bg-surface-hover">
-                <Upload className="size-3.5 shrink-0" aria-hidden="true" />
-                Choose file
-                <input
-                  type="file"
-                  accept=".csv,text/csv"
-                  className="sr-only"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleCsvFile(file);
-                  }}
-                />
-              </label>
-            </div>
+              <Upload className="size-4 text-content-tertiary" aria-hidden="true" />
+              <span className="text-sm font-medium text-content-primary">
+                Drop a CSV file here or click to browse
+              </span>
+              <span className="text-xs text-content-secondary">
+                Separate multiple tags in a cell with semicolons
+              </span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleCsvFile(file);
+                }}
+              />
+            </label>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="csv-textarea">CSV data</Label>
+              <Label htmlFor="csv-paste">CSV content</Label>
               <Textarea
-                id="csv-textarea"
+                id="csv-paste"
+                rows={5}
+                submitOnModEnter={false}
+                placeholder={"email,firstName,tags,plan\nalex@example.com,Alex,beta;pro,annual"}
                 value={csvText}
                 onChange={(e) => {
                   setCsvText(e.target.value);
                   setImportResult(null);
                 }}
-                placeholder={
-                  "email,firstName,plan\nalice@example.com,Alice,pro\nbob@example.com,Bob,starter"
-                }
-                className="min-h-28 font-mono text-xs"
-                submitOnModEnter={false}
               />
             </div>
 
@@ -1180,458 +1393,119 @@ export function SubscribersClient() {
               </Label>
               <Input
                 id="csv-default-tags"
+                type="text"
+                placeholder="imported, newsletter"
                 value={defaultTagsInput}
                 onChange={(e) => setDefaultTagsInput(e.target.value)}
-                placeholder="imported-2026, newsletter"
               />
             </div>
 
             {csvPreview.error && (
-              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
-                {csvPreview.error}
-              </p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg bg-danger-soft/75 px-3 py-2 text-xs text-danger"
+              >
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>{csvPreview.error}</span>
+              </div>
             )}
 
-            {csvPreview.subscribers.length > 0 && (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-content-secondary">
-                    Preview (first {Math.min(5, csvPreview.subscribers.length)} of{" "}
-                    <span className="tabular-nums">
-                      {formatNumber(csvPreview.subscribers.length)}
-                    </span>{" "}
-                    rows)
-                  </p>
-                  <Badge tone="neutral">{formatNumber(csvPreview.subscribers.length)} ready</Badge>
+            {csvPreview.subscribers.length > 0 && !csvPreview.error && (
+              <div className="flex flex-col gap-2 rounded-xl bg-surface-sunken/70 p-3.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-content-primary tabular-nums">
+                    Ready to import {formatNumber(csvPreview.subscribers.length)}{" "}
+                    {csvPreview.subscribers.length === 1 ? "contact" : "contacts"}
+                  </span>
+                  {csvText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCsvText("");
+                        setImportResult(null);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 text-content-secondary hover:text-content-primary"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                      Clear
+                    </button>
+                  )}
                 </div>
-                <div className="overflow-x-auto rounded-lg border border-border-subtle">
-                  <Table>
-                    <TableHead>
-                      <TableRow>
-                        <TableHeaderCell className="pl-3">Email</TableHeaderCell>
-                        <TableHeaderCell>First name</TableHeaderCell>
-                        <TableHeaderCell>Tags</TableHeaderCell>
-                        <TableHeaderCell className="pr-3">Attributes</TableHeaderCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {csvPreview.subscribers.slice(0, 5).map((row, idx) => (
-                        <TableRow key={`${row.email}-${idx}`}>
-                          <TableCell className="pl-3 font-mono text-xs">{row.email}</TableCell>
-                          <TableCell className="text-xs">{row.firstName || "—"}</TableCell>
-                          <TableCell className="text-xs text-content-secondary">
-                            {row.tags?.join(", ") || "—"}
-                          </TableCell>
-                          <TableCell className="pr-3 font-mono text-xs text-content-secondary">
-                            {row.attributes ? JSON.stringify(row.attributes) : "—"}
-                          </TableCell>
-                        </TableRow>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="hairline-b text-content-tertiary">
+                        <th className="py-1.5 pr-3 font-medium">Email</th>
+                        <th className="py-1.5 pr-3 font-medium">First name</th>
+                        <th className="py-1.5 font-medium">Tags</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {csvPreview.subscribers.slice(0, 5).map((sub) => (
+                        <tr key={sub.email} className="hairline-b last:border-b-0">
+                          <td className="py-1.5 pr-3 font-sans text-content-primary">
+                            {sub.email}
+                          </td>
+                          <td className="py-1.5 pr-3 text-content-secondary">
+                            {sub.firstName || "—"}
+                          </td>
+                          <td className="py-1.5 text-content-secondary">
+                            {sub.tags?.length ? sub.tags.join(", ") : "—"}
+                          </td>
+                        </tr>
                       ))}
-                    </TableBody>
-                  </Table>
+                    </tbody>
+                  </table>
                 </div>
+                {csvPreview.subscribers.length > 5 && (
+                  <p className="text-xs text-content-tertiary tabular-nums">
+                    Showing first 5 of {formatNumber(csvPreview.subscribers.length)} contacts
+                  </p>
+                )}
               </div>
             )}
 
             {importResult && (
-              <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-sunken p-3.5 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="success">{formatNumber(importResult.imported)} imported</Badge>
-                  {importResult.failed.length > 0 && (
-                    <Badge tone="danger">{formatNumber(importResult.failed.length)} failed</Badge>
-                  )}
-                </div>
+              <div className="flex flex-col gap-2 rounded-xl bg-success-soft/70 px-3.5 py-3 text-xs">
+                <p className="font-medium text-content-primary tabular-nums">
+                  Imported {formatNumber(importResult.imported)}{" "}
+                  {importResult.imported === 1 ? "subscriber" : "subscribers"}
+                  {importResult.failed.length > 0
+                    ? `, ${formatNumber(importResult.failed.length)} failed`
+                    : ""}
+                </p>
                 {importResult.failed.length > 0 && (
-                  <ul className="mt-1 flex max-h-28 flex-col gap-1 overflow-y-auto font-mono text-xs text-danger">
-                    {importResult.failed.map((f, i) => (
-                      <li key={`${f.email}-${i}`}>
-                        {f.email || "(empty)"}: {f.error}
+                  <ul className="flex max-h-28 flex-col gap-1 overflow-y-auto text-danger">
+                    {importResult.failed.map((item, idx) => (
+                      <li key={`${item.email}-${idx}`}>
+                        {item.email || "Blank row"}: {item.error}
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
             )}
-          </div>
-
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setImportOpen(false)} disabled={importing}>
-              Close
-            </Button>
-            <Button
-              variant="primary"
-              loading={importing}
-              disabled={csvPreview.subscribers.length === 0 || Boolean(csvPreview.error)}
-              onClick={() => void handleBulkImport()}
-            >
-              Import {formatNumber(csvPreview.subscribers.length)}{" "}
-              {csvPreview.subscribers.length === 1 ? "subscriber" : "subscribers"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Subscriber Detail Dialog */}
-      <Dialog
-        open={selectedEmail !== null}
-        onOpenChange={(open) => {
-          if (!open) setSelectedEmail(null);
-        }}
-      >
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="font-mono text-base">{selectedEmail}</DialogTitle>
-            <DialogDescription>
-              Manage profile fields, tags, active sequences, and engagement history.
-            </DialogDescription>
-          </DialogHeader>
-
-          {detailLoading || !detail?.profile ? (
-            <div className="flex flex-col gap-3 py-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-28 w-full" />
-              <Skeleton className="h-24 w-full" />
-            </div>
-          ) : (
-            <div className="flex flex-col gap-6">
-              {/* Status bar + subscribe/unsubscribe action */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface-sunken px-4 py-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={getProfileStatusMeta(detail.profile).tone}>
-                    {getProfileStatusMeta(detail.profile).label}
-                  </Badge>
-                  {detail.suppression && (
-                    <Badge tone="danger">
-                      {detail.suppression.reason}
-                      {detail.suppression.bounceType ? ` (${detail.suppression.bounceType})` : ""}
-                    </Badge>
-                  )}
-                  <span className="text-xs text-content-tertiary tabular-nums">
-                    Added {formatDateTime(detail.profile.createdAt, { includeTime: false })}
-                  </span>
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={togglingSub}
-                  onClick={() => void handleToggleSubscription()}
-                >
-                  {detail.profile.unsubscribed ? "Resubscribe" : "Unsubscribe"}
-                </Button>
-              </div>
-
-              {/* Editable Profile & Tags */}
-              <form onSubmit={handleSaveDetail} className="flex flex-col gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="detail-first-name">First name</Label>
-                  <Input
-                    id="detail-first-name"
-                    value={draftFirstName}
-                    onChange={(e) => setDraftFirstName(e.target.value)}
-                  />
-                </div>
-
-                {/* Tags editor */}
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="detail-new-tag">Tags</Label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {draftTags.length === 0 ? (
-                      <span className="text-xs text-content-tertiary">No tags assigned</span>
-                    ) : (
-                      draftTags.map((tag) => (
-                        <Badge
-                          key={tag}
-                          tone="accent"
-                          trailingIcon={
-                            <button
-                              type="button"
-                              aria-label={`Remove tag ${tag}`}
-                              onClick={() => setDraftTags((prev) => prev.filter((t) => t !== tag))}
-                              className="cursor-pointer rounded hover:text-content-primary"
-                            >
-                              <X className="size-3 shrink-0" aria-hidden="true" />
-                            </button>
-                          }
-                        >
-                          {tag}
-                        </Badge>
-                      ))
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    <div className="flex-1">
-                      <Input
-                        id="detail-new-tag"
-                        value={newTagInput}
-                        onChange={(e) => setNewTagInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            addDraftTag();
-                          }
-                        }}
-                        placeholder="Add tag…"
-                      />
-                    </div>
-                    <Button
-                      variant="secondary"
-                      onClick={addDraftTag}
-                      disabled={!newTagInput.trim()}
-                    >
-                      Add
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Custom attributes editor */}
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-content-primary">
-                      Custom attributes
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      iconSide="left"
-                      onClick={() =>
-                        setDraftAttrs((prev) => [
-                          ...prev,
-                          { id: `new-${Date.now()}`, key: "", value: "" },
-                        ])
-                      }
-                    >
-                      <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-                      Add attribute
-                    </Button>
-                  </div>
-                  {draftAttrs.length === 0 ? (
-                    <p className="text-xs text-content-tertiary">
-                      No custom attributes stored on this profile.
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      {draftAttrs.map((row, idx) => (
-                        <div key={row.id} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
-                          <div className="flex flex-col gap-1">
-                            <Label htmlFor={`sub-attr-k-${row.id}`}>Key {idx + 1}</Label>
-                            <Input
-                              id={`sub-attr-k-${row.id}`}
-                              value={row.key}
-                              onChange={(e) =>
-                                setDraftAttrs((prev) =>
-                                  prev.map((item) =>
-                                    item.id === row.id ? { ...item, key: e.target.value } : item,
-                                  ),
-                                )
-                              }
-                              className="font-mono"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <Label htmlFor={`sub-attr-v-${row.id}`}>Value</Label>
-                            <Input
-                              id={`sub-attr-v-${row.id}`}
-                              value={row.value}
-                              onChange={(e) =>
-                                setDraftAttrs((prev) =>
-                                  prev.map((item) =>
-                                    item.id === row.id ? { ...item, value: e.target.value } : item,
-                                  ),
-                                )
-                              }
-                            />
-                          </div>
-                          <Button
-                            variant="ghost"
-                            iconOnly
-                            aria-label="Remove attribute"
-                            onClick={() =>
-                              setDraftAttrs((prev) => prev.filter((item) => item.id !== row.id))
-                            }
-                          >
-                            <Trash2 className="size-4 shrink-0" aria-hidden="true" />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex justify-end">
-                  <Button type="submit" variant="primary" loading={savingDetail}>
-                    Save changes
-                  </Button>
-                </div>
-              </form>
-
-              {/* Active sequences */}
-              <div className="flex flex-col gap-2 pt-4 hairline-t">
-                <h3 className="text-sm font-medium text-content-primary">
-                  Active sequences ({formatNumber(detail.executions.length)})
-                </h3>
-                {detail.executions.length === 0 ? (
-                  <p className="text-xs text-content-tertiary">
-                    Not currently enrolled in any running sequence.
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle">
-                    {detail.executions.map((exec) => (
-                      <li
-                        key={exec.SK}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs text-content-primary">
-                            {exec.sequenceId}
-                          </span>
-                          {exec.transactional && <Badge tone="neutral">Transactional</Badge>}
-                        </div>
-                        <span className="text-xs text-content-tertiary tabular-nums">
-                          Started {formatDateTime(exec.startedAt)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Recent send log */}
-              <div className="flex flex-col gap-2 pt-4 hairline-t">
-                <h3 className="text-sm font-medium text-content-primary">
-                  Recent sends ({formatNumber(detail.sendLog.length)})
-                </h3>
-                {detail.sendLog.length === 0 ? (
-                  <p className="text-xs text-content-tertiary">No send log entries yet.</p>
-                ) : (
-                  <ul className="max-h-40 divide-y divide-border-subtle overflow-y-auto rounded-lg border border-border-subtle">
-                    {detail.sendLog.slice(0, 15).map((entry) => (
-                      <li
-                        key={entry.SK}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <div className="flex min-w-0 flex-col">
-                          <span className="truncate font-medium text-content-primary">
-                            {entry.subject}
-                          </span>
-                          <span className="truncate font-mono text-content-tertiary">
-                            {entry.templateKey} · {entry.sequenceId}
-                          </span>
-                        </div>
-                        <span className="shrink-0 text-content-tertiary tabular-nums">
-                          {formatDateTime(entry.SK.replace(/^SENT#/, ""))}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Engagement timeline */}
-              <div className="flex flex-col gap-2 pt-4 hairline-t">
-                <h3 className="text-sm font-medium text-content-primary">
-                  Engagement timeline ({formatNumber(detailEvents.length)})
-                </h3>
-                {detailEvents.length === 0 ? (
-                  <p className="text-xs text-content-tertiary">
-                    No delivery, open, click, bounce, or reply events recorded.
-                  </p>
-                ) : (
-                  <ul className="max-h-48 divide-y divide-border-subtle overflow-y-auto rounded-lg border border-border-subtle">
-                    {detailEvents.map((evt) => (
-                      <li
-                        key={evt.SK}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Badge tone={getEventTone(evt.eventType)}>{evt.eventType}</Badge>
-                          <div className="flex min-w-0 flex-col">
-                            <span className="truncate text-content-primary">
-                              {evt.subject || evt.templateKey}
-                            </span>
-                            {evt.linkUrl && (
-                              <span className="truncate font-mono text-content-tertiary">
-                                {evt.linkUrl}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-content-tertiary tabular-nums">
-                          {formatDateTime(evt.timestamp)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Separated Danger Zone */}
-              <div className="mt-2 flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-sunken p-4 pt-4">
-                <div className="flex flex-col gap-0.5">
-                  <h3 className="text-sm font-medium text-danger">Danger zone</h3>
-                  <p className="text-xs text-content-secondary">
-                    Permanently erase this subscriber, their tag memberships, active sequence
-                    executions, send logs, and engagement events (GDPR erasure).
-                  </p>
-                </div>
-                <div className="flex justify-end">
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() => {
-                      setDeleteConfirmEmail("");
-                      setDeleteDialogOpen(true);
-                    }}
-                  >
-                    Delete subscriber (GDPR)
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
-
-      {/* GDPR Delete Typed Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete subscriber permanently</DialogTitle>
-            <DialogDescription>
-              This cannot be undone. All DynamoDB records, active Step Functions executions, and
-              engagement history for{" "}
-              <span className="font-mono text-content-primary">{selectedEmail}</span> will be
-              permanently erased.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="gdpr-confirm-email" required>
-              Type subscriber email to confirm
-            </Label>
-            <Input
-              id="gdpr-confirm-email"
-              value={deleteConfirmEmail}
-              onChange={(e) => setDeleteConfirmEmail(e.target.value)}
-              placeholder={selectedEmail ?? ""}
-              className="font-mono"
-            />
           </div>
 
           <DialogFooter>
             <Button
               variant="secondary"
-              onClick={() => setDeleteDialogOpen(false)}
-              disabled={deletingSub}
+              type="button"
+              disabled={importing}
+              onClick={() => setImportOpen(false)}
             >
-              Cancel
+              Close
             </Button>
             <Button
-              variant="danger-solid"
-              loading={deletingSub}
-              disabled={deleteConfirmEmail.trim().toLowerCase() !== selectedEmail}
-              onClick={() => void handleConfirmGdprDelete()}
+              variant="primary"
+              type="button"
+              loading={importing}
+              disabled={csvPreview.subscribers.length === 0 || Boolean(csvPreview.error)}
+              onClick={() => void handleBulkImport()}
             >
-              Delete permanently
+              Import{" "}
+              {csvPreview.subscribers.length > 0 ? formatNumber(csvPreview.subscribers.length) : ""}{" "}
+              {csvPreview.subscribers.length === 1 ? "subscriber" : "subscribers"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1639,31 +1513,31 @@ export function SubscribersClient() {
 
       {/* Remove Suppression Confirmation Dialog */}
       <Dialog
-        open={removeSuppTarget !== null}
+        open={Boolean(removeSuppTarget)}
         onOpenChange={(open) => {
-          if (!open) setRemoveSuppTarget(null);
+          if (!open && !removingSupp) setRemoveSuppTarget(null);
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>Remove suppression</DialogTitle>
             <DialogDescription>
-              Remove <span className="font-mono text-content-primary">{removeSuppTarget}</span> from
-              the Mailshot suppression list and attempt to clear it from your SES account-level
-              suppression list. Only do this if the bounce or complaint has been resolved.
+              This removes {removeSuppTarget} from the Mailshot suppression list and attempts to
+              clear it from Amazon SES so future emails can be delivered.
             </DialogDescription>
           </DialogHeader>
-
           <DialogFooter>
             <Button
               variant="secondary"
-              onClick={() => setRemoveSuppTarget(null)}
+              type="button"
               disabled={removingSupp}
+              onClick={() => setRemoveSuppTarget(null)}
             >
               Cancel
             </Button>
             <Button
               variant="danger-solid"
+              type="button"
               loading={removingSupp}
               onClick={() => void handleConfirmRemoveSuppression()}
             >

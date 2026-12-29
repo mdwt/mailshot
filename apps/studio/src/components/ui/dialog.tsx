@@ -16,10 +16,7 @@ export const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn(
-      "studio-overlay-motion fixed inset-0 z-50 bg-black/45 dark:bg-black/65",
-      className,
-    )}
+    className={cn("studio-overlay-motion fixed inset-0 z-50 bg-surface-scrim", className)}
     {...props}
   />
 ));
@@ -76,10 +73,7 @@ export const DialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Title
     ref={ref}
-    className={cn(
-      "text-lg font-semibold tracking-tight text-balance text-content-primary",
-      className,
-    )}
+    className={cn("text-lg font-semibold text-balance text-content-primary", className)}
     {...props}
   />
 ));

@@ -3,7 +3,7 @@
 import * as React from "react";
 import type { DeliveryStatsSummary } from "@mailshot/sdk/admin";
 import type { AnalyticsRangeDays } from "./types";
-import { Badge, type BadgeTone } from "@/components/ui";
+import { Badge, InfoTooltip, type BadgeTone } from "@/components/ui";
 import { cn, formatNumber, formatPercent } from "@/lib/utils";
 
 interface ReputationPanelProps {
@@ -56,7 +56,7 @@ function ThresholdRow({ metric }: { metric: ThresholdMetricConfig }) {
         </p>
       </div>
 
-      <div className="relative h-2 w-full rounded-full bg-surface-sunken">
+      <div className="relative h-2 w-full rounded-full bg-surface-page/80">
         <div
           className={cn(
             "h-full rounded-full transition-[width] duration-200 ease-out",
@@ -83,7 +83,7 @@ function ThresholdRow({ metric }: { metric: ThresholdMetricConfig }) {
           {formatNumber(metric.count)} {metric.countLabel}
         </span>
         <span>
-          Warn {metric.warningLabel} · Pause {metric.pauseLabel}
+          Warn {metric.warningLabel}, pause {metric.pauseLabel}
         </span>
       </div>
     </div>
@@ -133,36 +133,29 @@ export function ReputationPanel({ stats, days, isFiltered }: ReputationPanelProp
     },
   ];
 
+  const infoText = isFiltered
+    ? `Account-wide bounce and complaint rates over the last ${days} days against AWS SES pause limits (5.0% bounce, 0.10% complaint). Always reflects account-wide traffic even while a workflow filter is active.`
+    : `Account-wide bounce and complaint rates over the last ${days} days against AWS SES pause limits (5.0% bounce, 0.10% complaint).`;
+
   return (
-    <section aria-label="SES reputation thresholds" className="flex flex-col gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
+    <section aria-label="SES reputation thresholds" className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
           <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
             SES reputation thresholds
           </h2>
-          <p className="text-sm text-pretty text-content-secondary">
-            Account-wide bounce and complaint rates over the last {days} days against AWS SES
-            sending limits.
-          </p>
+          <InfoTooltip content={infoText} label="About SES reputation thresholds" />
         </div>
         <Badge tone={stats ? overallTone : "neutral"}>{stats ? overallLabel : "No data"}</Badge>
       </div>
 
-      <div className="rounded-xl border border-border-subtle bg-surface-sunken/50 px-4 py-4">
+      <div className="rounded-xl bg-surface-sunken/75 p-5">
         <div className="divide-y divide-border-subtle">
           {metrics.map((metric) => (
             <ThresholdRow key={metric.label} metric={metric} />
           ))}
         </div>
       </div>
-
-      <p className="text-xs text-pretty text-content-tertiary">
-        AWS SES automatically reviews accounts when bounce rates reach 5.0% or complaint rates reach
-        0.10%.
-        {isFiltered
-          ? " Reputation thresholds always reflect account-wide traffic even while a workflow filter is active."
-          : ""}
-      </p>
     </section>
   );
 }

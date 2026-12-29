@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Spec } from "@json-render/core";
 import { renderEmailSpec, STARTER_EMAIL_SPECS } from "@mailshot/email-components";
 import type { EmailBrandTheme, EmailTemplateSpecDocument } from "@mailshot/shared";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import {
   listLocalSequences,
   saveLocalTemplate,
@@ -93,7 +94,7 @@ export async function GET() {
         });
       }
     } catch (err) {
-      s3Error = err instanceof Error ? err.message : "Failed to list S3 templates.";
+      s3Error = formatFriendlyError(err, "list saved S3 templates");
     }
   }
 
@@ -180,14 +181,21 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid request",
+        error: "We couldn't read the template data sent to publish.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = publishRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       {
-        error: parsed.error.issues[0]?.message ?? "Invalid publish request payload.",
+        title: "Check template details",
+        error: parsed.error.issues[0]?.message ?? "Please check your template details.",
         details: parsed.error.flatten(),
       },
       { status: 400 },
@@ -198,7 +206,10 @@ export async function POST(request: Request) {
 
   if (!targets.s3 && !targets.local) {
     return NextResponse.json(
-      { error: "Select at least one publish target (S3 or local project)." },
+      {
+        title: "No destination selected",
+        error: "Choose at least one publish destination (S3 or local project).",
+      },
       { status: 400 },
     );
   }
@@ -209,8 +220,8 @@ export async function POST(request: Request) {
   if (targets.s3 && !admin && (!targets.local || !projectDir)) {
     return NextResponse.json(
       {
-        error:
-          "AWS stack is not configured and no local project directory is available. Configure AWS credentials in /settings.",
+        title: "Publish destination unavailable",
+        error: "Connect AWS in Settings or open a local Mailshot project to publish templates.",
       },
       { status: 400 },
     );
@@ -247,7 +258,7 @@ export async function POST(request: Request) {
           spec: specDoc,
         });
       } else {
-        results.warnings.push("Skipped S3 publish because AWS is not configured.");
+        results.warnings.push("Skipped S3 publish because AWS isn't connected yet.");
       }
     }
 
@@ -268,7 +279,8 @@ export async function POST(request: Request) {
     if (!results.s3 && !results.local) {
       return NextResponse.json(
         {
-          error: results.warnings.join(" ") || "No target was available to publish the template.",
+          title: "Couldn't publish template",
+          error: results.warnings.join(" ") || "No publish destination was available.",
         },
         { status: 400 },
       );
@@ -285,9 +297,12 @@ export async function POST(request: Request) {
       spec: specDoc,
     });
   } catch (err) {
+    const friendly = toFriendlyError(err, "publish the template");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to publish template.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: 500 },
     );

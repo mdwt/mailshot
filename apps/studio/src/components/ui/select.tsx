@@ -16,8 +16,8 @@ export const SelectTrigger = React.forwardRef<
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border-strong bg-surface-page px-3 text-base text-content-primary pointer-fine:text-sm",
-      "hover:border-content-tertiary",
+      "inline-flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-raised px-2.5 text-base text-content-primary pointer-fine:text-[0.8125rem] transition-[border-color,background-color] duration-150",
+      "hover:border-border-strong",
       "focus-visible:border-accent focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent",
       "disabled:cursor-not-allowed disabled:border-border-subtle disabled:bg-surface-sunken disabled:text-content-disabled",
       "[&>span]:truncate",
@@ -27,7 +27,7 @@ export const SelectTrigger = React.forwardRef<
   >
     {children}
     <SelectPrimitive.Icon asChild>
-      <ChevronDown className="size-4 shrink-0 text-content-tertiary" aria-hidden="true" />
+      <ChevronDown className="size-3.5 shrink-0 text-content-tertiary" aria-hidden="true" />
     </SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>
 ));
@@ -43,7 +43,7 @@ export const SelectContent = React.forwardRef<
       position={position}
       sideOffset={4}
       className={cn(
-        "studio-popover-motion relative z-50 max-h-72 min-w-36 overflow-hidden rounded-lg bg-surface-raised p-1 shadow-overlay",
+        "studio-popover-motion relative z-50 max-h-72 min-w-36 overflow-hidden rounded-xl bg-surface-raised p-1 shadow-overlay",
         position === "popper" && "w-[var(--radix-select-trigger-width)]",
         className,
       )}
@@ -76,7 +76,7 @@ export const SelectItem = React.forwardRef<
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-pointer items-center rounded-[calc(var(--radius-lg)-4px)] py-1.5 pr-8 pl-2 text-sm text-content-primary outline-none select-none",
+      "relative flex w-full cursor-pointer items-center rounded-[calc(var(--radius-xl)-4px)] py-1.5 pr-8 pl-2 text-[0.8125rem] text-content-primary outline-none select-none",
       "data-[highlighted]:bg-surface-hover",
       "data-[disabled]:pointer-events-none data-[disabled]:text-content-disabled",
       className,

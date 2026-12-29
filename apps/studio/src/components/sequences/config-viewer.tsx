@@ -34,9 +34,9 @@ export function ConfigViewer({ source, filePath, isDirty, wasNonCanonical }: Con
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-sunken px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-sunken/70 px-3.5 py-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <code className="truncate font-mono text-xs text-content-primary">{filePath}</code>
+          <span className="truncate text-xs font-medium text-content-primary">{filePath}</span>
           {isDirty ? (
             <Badge tone="accent">Unsaved preview</Badge>
           ) : (

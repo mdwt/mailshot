@@ -38,6 +38,7 @@ import type {
 import {
   Badge,
   Button,
+  InfoTooltip,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -47,13 +48,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui";
+import { studioFetch, toFriendlyError } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 const PROMPT_STARTERS = [
   "Draft a 3-step onboarding welcome email",
-  "Create a product launch digest with metrics",
-  "Write a trial-expiring offer with code SAVE25",
-  "Shorten copy and tighten hierarchy",
+  "Build a product launch email with a bento grid and KPI stats",
+  "Write a founder letter with a pull quote and checklist",
+  "Create a trial-expiring offer with code SAVE25",
 ] as const;
 
 export interface PendingPrompt {
@@ -80,16 +82,21 @@ interface ApplyContextValue {
 
 const EmailToolApplyContext = React.createContext<ApplyContextValue | null>(null);
 
-function parseChatErrorMessage(raw: string): string {
+function parseFriendlyChatError(raw: string): { title: string; message: string; action?: string } {
   try {
-    const parsed = JSON.parse(raw) as { error?: string };
+    const parsed = JSON.parse(raw) as { title?: string; error?: string; action?: string };
     if (typeof parsed.error === "string" && parsed.error.length > 0) {
-      return parsed.error;
+      const friendly = toFriendlyError(parsed.error, "generate email updates");
+      return {
+        title: parsed.title || friendly.title,
+        message: friendly.message,
+        action: parsed.action || friendly.action,
+      };
     }
   } catch {
-    // Use raw message below.
+    // Fall through to toFriendlyError below.
   }
-  return raw;
+  return toFriendlyError(raw, "generate email updates");
 }
 
 function FormattedAssistantText({ text }: TextMessagePartProps) {
@@ -107,7 +114,7 @@ function FormattedAssistantText({ text }: TextMessagePartProps) {
             className={cn(
               "text-pretty break-words",
               isBullet &&
-                "pl-3 relative before:absolute before:left-0 before:content-['•'] before:text-content-tertiary",
+                "relative pl-3 before:absolute before:left-0 before:content-['•'] before:text-content-tertiary",
             )}
           >
             {content}
@@ -139,7 +146,7 @@ function UpdateEmailSpecToolPart({
 
   if (isRunning) {
     return (
-      <div className="my-1.5 flex items-center gap-2 rounded-lg border border-border-subtle bg-surface-sunken px-3 py-2 text-xs text-content-secondary">
+      <div className="my-1.5 flex items-center gap-2 rounded-xl bg-surface-sunken/70 px-3 py-2.5 text-xs text-content-secondary">
         <Loader2
           className="size-3.5 shrink-0 animate-spin text-accent motion-reduce:animate-none"
           aria-hidden="true"
@@ -153,13 +160,13 @@ function UpdateEmailSpecToolPart({
     return (
       <div className="my-1.5 flex items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">
         <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
-        <span>Unable to apply email update.</span>
+        <span>Couldn&apos;t apply that layout update. Try rephrasing your request.</span>
       </div>
     );
   }
 
   return (
-    <div className="my-1.5 flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-sunken px-3 py-2 text-xs">
+    <div className="my-1.5 flex items-center justify-between gap-2 rounded-xl bg-surface-sunken/70 px-3 py-2 text-xs">
       <div className="flex min-w-0 items-center gap-2">
         <CheckCircle2 className="size-3.5 shrink-0 text-success" aria-hidden="true" />
         <span className="truncate text-content-primary">
@@ -171,7 +178,7 @@ function UpdateEmailSpecToolPart({
         <button
           type="button"
           onClick={() => ctx.onApplyEmailUpdate(result)}
-          className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-content-secondary hover:bg-surface-hover hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          className="shrink-0 cursor-pointer rounded-md bg-surface-raised px-2 py-0.5 text-[0.6875rem] font-medium text-content-secondary shadow-raised hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
         >
           Apply
         </button>
@@ -192,7 +199,7 @@ const ASSISTANT_PART_COMPONENTS = {
 function UserMessage() {
   return (
     <MessagePrimitive.Root className="flex justify-end px-4 py-1.5">
-      <div className="max-w-[85%] rounded-xl border border-border-subtle bg-surface-sunken px-3.5 py-2 text-sm leading-relaxed text-content-primary break-words">
+      <div className="max-w-[85%] rounded-xl bg-surface-sunken/70 px-3.5 py-2.5 text-sm leading-relaxed text-content-primary break-words">
         <MessagePrimitive.Parts />
       </div>
     </MessagePrimitive.Root>
@@ -264,7 +271,11 @@ export function StudioChat({
   onApplyEmailUpdate,
 }: StudioChatProps) {
   const [providerList, setProviderList] = React.useState<AiProviderSummary[]>(providers);
-  const [lastError, setLastError] = React.useState<string | null>(null);
+  const [lastError, setLastError] = React.useState<{
+    title: string;
+    message: string;
+    action?: string;
+  } | null>(null);
   const [resetSignal, setResetSignal] = React.useState(0);
   const appliedIdsRef = React.useRef<Set<string>>(new Set());
 
@@ -293,19 +304,16 @@ export function StudioChat({
   // Optionally sync provider catalog from /api/settings if present
   React.useEffect(() => {
     let cancelled = false;
-    fetch("/api/settings")
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            providers?: AiProviderSummary[];
-          } | null,
-        ) => {
-          if (!cancelled && data && Array.isArray(data.providers) && data.providers.length > 0) {
-            setProviderList(data.providers);
-          }
-        },
-      )
+    studioFetch<{ providers?: AiProviderSummary[] }>(
+      "/api/settings",
+      undefined,
+      "load AI providers",
+    )
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.providers) && data.providers.length > 0) {
+          setProviderList(data.providers);
+        }
+      })
       .catch(() => {
         // Keep server-provided default registry summary.
       });
@@ -331,9 +339,11 @@ export function StudioChat({
   const runtime = useChatRuntime({
     transport,
     onError: (err) => {
-      const msg = parseChatErrorMessage(err instanceof Error ? err.message : String(err));
-      setLastError(msg);
-      toast.error(msg);
+      const friendly = parseFriendlyChatError(err instanceof Error ? err.message : String(err));
+      setLastError(friendly);
+      toast.error(friendly.title, {
+        description: friendly.action ? `${friendly.message} ${friendly.action}` : friendly.message,
+      });
     },
   });
 
@@ -377,12 +387,12 @@ export function StudioChat({
           <PopoverTrigger asChild>
             <button
               type="button"
-              className="inline-flex h-[30px] max-w-[270px] cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-sunken px-2.5 text-xs font-medium text-content-primary hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent transition-[transform] duration-150 ease-out active:scale-[0.97]"
+              className="inline-flex h-7 max-w-[270px] cursor-pointer items-center gap-1.5 rounded-lg bg-surface-sunken/70 px-2.5 text-xs font-medium text-content-primary transition-[background-color,transform] duration-150 ease-out hover:bg-surface-hover/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.97]"
             >
               <Cpu className="size-3.5 shrink-0 text-content-tertiary" aria-hidden="true" />
-              <span className="truncate">
-                {activeProvider?.label ?? aiSelection.provider} ·{" "}
-                <span className="font-mono text-[0.6875rem] text-content-secondary">
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="shrink-0">{activeProvider?.label ?? aiSelection.provider}</span>
+                <span className="truncate font-normal text-content-secondary">
                   {aiSelection.model}
                 </span>
               </span>
@@ -415,9 +425,6 @@ export function StudioChat({
                     ))}
                   </SelectContent>
                 </Select>
-                {activeProvider?.description && (
-                  <p className="text-xs text-content-tertiary">{activeProvider.description}</p>
-                )}
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -447,16 +454,16 @@ export function StudioChat({
                     value={aiSelection.model}
                     onChange={(e) => handleModelChange(e.target.value)}
                     placeholder="Enter model ID"
-                    className="h-9 rounded-lg border border-border-strong bg-surface-page px-3 font-mono text-sm text-content-primary focus-visible:border-accent focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent"
+                    className="h-8 rounded-lg bg-surface-sunken/70 px-2.5 text-sm text-content-primary focus-visible:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent"
                   />
                 )}
               </div>
 
-              <div className="flex items-center justify-between pt-1 hairline-t">
-                <span className="text-xs text-content-tertiary">Manage API keys & regions</span>
+              <div className="flex items-center justify-between pt-2 hairline-t">
+                <span className="text-xs text-content-tertiary">API keys & regions</span>
                 <Link
                   href="/settings"
-                  className="text-xs font-medium text-accent hover:underline underline-offset-2"
+                  className="text-xs font-medium text-accent underline-offset-2 hover:underline"
                 >
                   Open settings
                 </Link>
@@ -501,10 +508,12 @@ export function StudioChat({
           className="mx-3 mt-2.5 flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger"
         >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <p className="break-words">{lastError}</p>
-            <Link href="/settings" className="font-medium underline underline-offset-2">
-              Configure AI provider in Settings
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <p className="font-medium">{lastError.title}</p>
+            <p className="break-words">{lastError.message}</p>
+            {lastError.action && <p className="text-danger/85">{lastError.action}</p>}
+            <Link href="/settings" className="mt-0.5 font-medium underline underline-offset-2">
+              Open AI settings
             </Link>
           </div>
         </div>
@@ -523,28 +532,31 @@ export function StudioChat({
             <ThreadPrimitive.Viewport className="flex min-h-0 flex-1 flex-col overflow-y-auto py-3">
               <ThreadPrimitive.Empty>
                 <div className="flex flex-1 flex-col justify-between gap-6 px-4 py-4">
-                  <div className="flex flex-col gap-2">
-                    <div className="inline-flex size-9 items-center justify-center rounded-lg bg-surface-sunken text-content-secondary ring-1 ring-inset ring-border-subtle">
+                  <div className="flex items-center gap-2.5">
+                    <div className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-sunken/70 text-content-secondary">
                       <Mail className="size-4 shrink-0" aria-hidden="true" />
                     </div>
-                    <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
-                      Design with AI
-                    </h2>
-                    <p className="text-sm text-pretty text-content-secondary">
-                      Describe the campaign, audience, or edits you want. Changes compile into React
-                      Email blocks and update the live preview automatically.
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
+                        Design with AI
+                      </h2>
+                      <InfoTooltip
+                        content="Describe the campaign, audience, or edits you want. Updates compile into React Email blocks and refresh the live preview automatically."
+                        label="About AI email design"
+                        side="right"
+                      />
+                    </div>
                   </div>
 
                   <div className="flex flex-col gap-2">
-                    <p className="text-xs font-medium text-content-tertiary">Try a prompt</p>
+                    <p className="text-xs font-medium text-content-tertiary">Prompt starters</p>
                     <div className="flex flex-col gap-1.5">
                       {PROMPT_STARTERS.map((prompt) => (
                         <ThreadPrimitive.Suggestion key={prompt} prompt={prompt} send asChild>
                           <button
                             type="button"
                             onClick={() => setLastError(null)}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-raised px-3 py-2 text-left text-sm text-content-primary hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent transition-[transform] duration-150 ease-out active:scale-[0.98]"
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-surface-sunken/70 px-3.5 py-2.5 text-left text-sm text-content-primary transition-[background-color,transform] duration-150 ease-out hover:bg-surface-hover/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.98]"
                           >
                             <span className="text-pretty">{prompt}</span>
                             <ArrowUp
@@ -566,9 +578,9 @@ export function StudioChat({
               </ThreadPrimitive.Messages>
             </ThreadPrimitive.Viewport>
 
-            {/* Composer */}
+            {/* Sleek, compact Composer */}
             <div className="bg-surface-page p-3 hairline-t">
-              <ComposerPrimitive.Root className="flex flex-col gap-2 rounded-xl border border-border-strong bg-surface-page p-2 focus-within:border-accent">
+              <ComposerPrimitive.Root className="flex flex-col gap-1.5 rounded-xl bg-surface-sunken/70 p-2 transition-colors duration-150 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-accent">
                 <ComposerPrimitive.Input
                   submitMode="enter"
                   rows={2}
@@ -579,16 +591,16 @@ export function StudioChat({
                   className="w-full resize-none bg-transparent px-1.5 py-1 text-base text-content-primary placeholder:text-content-tertiary focus:outline-none pointer-fine:text-sm"
                 />
                 <div className="flex items-center justify-between gap-2 px-1">
-                  <p className="text-[0.6875rem] text-content-tertiary">
-                    Enter to send · Shift+Enter for newline
-                  </p>
+                  <span className="text-[0.6875rem] text-content-tertiary">
+                    Enter to send, Shift+Enter for newline
+                  </span>
 
                   <AuiIf condition={(s) => s.thread.isRunning}>
                     <ComposerPrimitive.Cancel asChild>
                       <button
                         type="button"
                         aria-label="Stop generating"
-                        className="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-lg bg-surface-sunken px-2.5 text-xs font-medium text-content-primary ring-1 ring-inset ring-border-strong hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent transition-[transform] duration-150 ease-out active:scale-[0.97]"
+                        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-surface-raised px-2.5 text-xs font-medium text-content-primary shadow-raised transition-[transform,background-color] duration-150 ease-out hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.97]"
                       >
                         <Square className="size-3 shrink-0 fill-current" aria-hidden="true" />
                         <span>Stop</span>
@@ -601,9 +613,9 @@ export function StudioChat({
                       <button
                         type="submit"
                         aria-label="Send prompt"
-                        className="inline-flex size-[30px] cursor-pointer items-center justify-center rounded-lg bg-content-primary text-surface-page hover:opacity-90 disabled:pointer-events-none disabled:bg-surface-sunken disabled:text-content-disabled focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent transition-[transform] duration-150 ease-out active:scale-[0.97]"
+                        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg bg-primary text-primary-foreground transition-[transform,background-color] duration-150 ease-out hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.97]"
                       >
-                        <ArrowUp className="size-4 shrink-0" aria-hidden="true" />
+                        <ArrowUp className="size-3.5 shrink-0" aria-hidden="true" />
                       </button>
                     </ComposerPrimitive.Send>
                   </AuiIf>

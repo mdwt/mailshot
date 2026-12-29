@@ -62,11 +62,9 @@ const TriggerNode = React.memo(function TriggerNode({ data }: NodeProps<Workflow
   return (
     <div
       className={cn(
-        "w-[288px] cursor-pointer rounded-xl border bg-surface-raised p-3.5 text-left shadow-raised",
-        "transition-[border-color,box-shadow] duration-150 ease-out",
-        d.selected
-          ? "border-accent ring-2 ring-accent/25"
-          : "border-border-subtle hover:border-border-strong",
+        "w-[288px] cursor-pointer rounded-xl bg-surface-raised p-3.5 text-left shadow-raised",
+        "transition-[background-color,box-shadow] duration-150 ease-out",
+        d.selected ? "ring-2 ring-accent/40" : "hover:bg-surface-hover/30",
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -76,15 +74,13 @@ const TriggerNode = React.memo(function TriggerNode({ data }: NodeProps<Workflow
         </span>
         {d.transactional && <Badge tone="accent">Transactional</Badge>}
       </div>
-      <p
-        title={d.detailType}
-        className="mt-1.5 truncate font-mono text-sm font-medium text-content-primary"
-      >
+      <p title={d.detailType} className="mt-1.5 truncate text-sm font-medium text-content-primary">
         {d.detailType || "unset.event"}
       </p>
-      <p className="mt-1 truncate font-mono text-xs text-content-tertiary">
-        {d.emailPath} · {d.firstNamePath}
-      </p>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-content-tertiary">
+        <span className="truncate">{d.emailPath}</span>
+        <span className="truncate">{d.firstNamePath}</span>
+      </div>
       <Handle type="source" position={Position.Bottom} className={handleClass} />
     </div>
   );
@@ -99,11 +95,9 @@ const SendNode = React.memo(function SendNode({ data }: NodeProps<WorkflowFlowNo
     <div
       className={cn(
         isAbTest ? "w-[312px]" : "w-[288px]",
-        "cursor-pointer rounded-xl border bg-surface-raised p-3.5 text-left shadow-raised",
-        "transition-[border-color,box-shadow] duration-150 ease-out",
-        d.selected
-          ? "border-accent ring-2 ring-accent/25"
-          : "border-border-subtle hover:border-border-strong",
+        "cursor-pointer rounded-xl bg-surface-raised p-3.5 text-left shadow-raised",
+        "transition-[background-color,box-shadow] duration-150 ease-out",
+        d.selected ? "ring-2 ring-accent/40" : "hover:bg-surface-hover/30",
       )}
     >
       <Handle type="target" position={Position.Top} className={handleClass} />
@@ -126,14 +120,14 @@ const SendNode = React.memo(function SendNode({ data }: NodeProps<WorkflowFlowNo
               <div
                 key={`${variant.templateKey}-${idx}`}
                 className={cn(
-                  "rounded-lg border px-2.5 py-1.5",
+                  "rounded-lg px-2.5 py-1.5",
                   isLeader
-                    ? "border-success/40 bg-success-soft/50"
-                    : "border-border-subtle bg-surface-sunken",
+                    ? "bg-success-soft/60 ring-1 ring-inset ring-success/30"
+                    : "bg-surface-sunken/70",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-mono text-xs font-medium text-content-primary">
+                  <span className="truncate text-xs font-medium text-content-primary">
                     {label}: {variant.templateKey || "unset"}
                   </span>
                   {isLeader && <Badge tone="success">Leading</Badge>}
@@ -145,7 +139,7 @@ const SendNode = React.memo(function SendNode({ data }: NodeProps<WorkflowFlowNo
                   {variant.subject || "No subject"}
                 </p>
                 {d.showStats && (
-                  <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-content-tertiary tabular-nums">
+                  <div className="mt-1 flex items-center gap-3 text-[11px] text-content-tertiary tabular-nums">
                     <span>{formatNumber(metric?.deliveries ?? 0)} del</span>
                     <span>{formatPercent(metric?.openRate ?? 0, { isRatio: true })} open</span>
                     <span>{formatPercent(metric?.clickRate ?? 0, { isRatio: true })} click</span>
@@ -159,7 +153,7 @@ const SendNode = React.memo(function SendNode({ data }: NodeProps<WorkflowFlowNo
         <>
           <p
             title={d.step.templateKey}
-            className="mt-1.5 truncate font-mono text-sm font-medium text-content-primary"
+            className="mt-1.5 truncate text-sm font-medium text-content-primary"
           >
             {d.step.templateKey || "unset-template"}
           </p>
@@ -167,22 +161,22 @@ const SendNode = React.memo(function SendNode({ data }: NodeProps<WorkflowFlowNo
             {d.step.subject || "No subject"}
           </p>
           {d.showStats && (
-            <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg bg-surface-sunken px-2.5 py-1.5 ring-1 ring-inset ring-border-subtle">
+            <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg bg-surface-sunken/70 px-2.5 py-1.5">
               <div>
                 <p className="text-[10px] font-medium text-content-tertiary">Delivered</p>
-                <p className="font-mono text-xs font-medium text-content-primary tabular-nums">
+                <p className="text-xs font-medium text-content-primary tabular-nums">
                   {formatNumber(d.singleMetric?.deliveries ?? 0)}
                 </p>
               </div>
               <div>
                 <p className="text-[10px] font-medium text-content-tertiary">Open</p>
-                <p className="font-mono text-xs font-medium text-content-primary tabular-nums">
+                <p className="text-xs font-medium text-content-primary tabular-nums">
                   {formatPercent(d.singleMetric?.openRate ?? 0, { isRatio: true })}
                 </p>
               </div>
               <div>
                 <p className="text-[10px] font-medium text-content-tertiary">Click</p>
-                <p className="font-mono text-xs font-medium text-content-primary tabular-nums">
+                <p className="text-xs font-medium text-content-primary tabular-nums">
                   {formatPercent(d.singleMetric?.clickRate ?? 0, { isRatio: true })}
                 </p>
               </div>
@@ -201,11 +195,11 @@ const WaitNode = React.memo(function WaitNode({ data }: NodeProps<WorkflowFlowNo
   return (
     <div
       className={cn(
-        "w-[224px] cursor-pointer rounded-xl border bg-surface-sunken px-3.5 py-2.5 text-left",
-        "transition-[border-color,box-shadow] duration-150 ease-out",
+        "w-[224px] cursor-pointer rounded-xl px-3.5 py-2.5 text-left",
+        "transition-[background-color,box-shadow] duration-150 ease-out",
         d.selected
-          ? "border-accent bg-surface-raised ring-2 ring-accent/25"
-          : "border-border-subtle hover:border-border-strong",
+          ? "bg-surface-raised shadow-raised ring-2 ring-accent/40"
+          : "border border-border-subtle bg-surface-sunken hover:bg-surface-hover/50",
       )}
     >
       <Handle type="target" position={Position.Top} className={handleClass} />
@@ -230,11 +224,9 @@ const ConditionNode = React.memo(function ConditionNode({ data }: NodeProps<Work
   return (
     <div
       className={cn(
-        "w-[288px] cursor-pointer rounded-xl border bg-surface-raised p-3.5 text-left shadow-raised",
-        "transition-[border-color,box-shadow] duration-150 ease-out",
-        d.selected
-          ? "border-accent ring-2 ring-accent/25"
-          : "border-border-subtle hover:border-border-strong",
+        "w-[288px] cursor-pointer rounded-xl bg-surface-raised p-3.5 text-left shadow-raised",
+        "transition-[background-color,box-shadow] duration-150 ease-out",
+        d.selected ? "ring-2 ring-accent/40" : "hover:bg-surface-hover/30",
       )}
     >
       <Handle type="target" position={Position.Top} className={handleClass} />
@@ -247,7 +239,7 @@ const ConditionNode = React.memo(function ConditionNode({ data }: NodeProps<Work
       </div>
       <p
         title={formatConditionSummary(d.step)}
-        className="mt-1.5 truncate font-mono text-xs font-medium text-content-primary"
+        className="mt-1.5 truncate text-xs font-medium text-content-primary"
       >
         {formatConditionSummary(d.step)}
       </p>
@@ -261,11 +253,9 @@ const ChoiceNode = React.memo(function ChoiceNode({ data }: NodeProps<WorkflowFl
   return (
     <div
       className={cn(
-        "w-[288px] cursor-pointer rounded-xl border bg-surface-raised p-3.5 text-left shadow-raised",
-        "transition-[border-color,box-shadow] duration-150 ease-out",
-        d.selected
-          ? "border-accent ring-2 ring-accent/25"
-          : "border-border-subtle hover:border-border-strong",
+        "w-[288px] cursor-pointer rounded-xl bg-surface-raised p-3.5 text-left shadow-raised",
+        "transition-[background-color,box-shadow] duration-150 ease-out",
+        d.selected ? "ring-2 ring-accent/40" : "hover:bg-surface-hover/30",
       )}
     >
       <Handle type="target" position={Position.Top} className={handleClass} />
@@ -276,10 +266,7 @@ const ChoiceNode = React.memo(function ChoiceNode({ data }: NodeProps<WorkflowFl
         </span>
         <Badge tone="neutral">{d.step.branches.length} branches</Badge>
       </div>
-      <p
-        title={d.step.field}
-        className="mt-1.5 truncate font-mono text-xs font-medium text-content-primary"
-      >
+      <p title={d.step.field} className="mt-1.5 truncate text-xs font-medium text-content-primary">
         {d.step.field || "$.subscriber.attributes.plan"}
       </p>
       <Handle type="source" position={Position.Bottom} className={handleClass} />
@@ -376,8 +363,8 @@ function FlowCanvasInner({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-sunken px-3.5 py-2.5">
+      {/* Toolbar (borderless recessed well) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-sunken/70 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           {readOnly ? (
             <Tooltip content="Switch to local mode to add or edit workflow steps.">
@@ -488,9 +475,9 @@ function FlowCanvasInner({
         </ReactFlow>
       </div>
 
-      {/* Side rail cards: Event emails & Exit events */}
+      {/* Side rail wells: Event emails & Exit events */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-sunken/60 p-4">
+        <section className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Zap className="size-4 shrink-0 text-accent" aria-hidden="true" />
@@ -505,9 +492,6 @@ function FlowCanvasInner({
               {readOnly ? "View" : "Manage"}
             </Button>
           </div>
-          <p className="text-xs text-pretty text-content-secondary">
-            Fire-and-forget emails dispatched immediately when matching EventBridge events arrive.
-          </p>
           {events.length === 0 ? (
             <p className="text-xs text-content-tertiary">
               No fire-and-forget event emails configured.
@@ -519,13 +503,13 @@ function FlowCanvasInner({
                   <button
                     type="button"
                     onClick={() => onSelect({ kind: "trigger", section: "events" })}
-                    className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border border-border-subtle bg-surface-raised px-3 py-2 text-left hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg bg-surface-raised px-3 py-2 text-left transition-colors hover:bg-surface-hover/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono text-xs font-medium text-accent">
+                      <span className="truncate text-xs font-medium text-accent">
                         {ev.detailType}
                       </span>
-                      <span className="truncate font-mono text-[11px] text-content-tertiary">
+                      <span className="truncate text-[11px] text-content-tertiary">
                         {ev.templateKey}
                       </span>
                     </div>
@@ -539,7 +523,7 @@ function FlowCanvasInner({
           )}
         </section>
 
-        <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-sunken/60 p-4">
+        <section className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <LogOut className="size-4 shrink-0 text-danger" aria-hidden="true" />
@@ -554,9 +538,6 @@ function FlowCanvasInner({
               {readOnly ? "View" : "Manage"}
             </Button>
           </div>
-          <p className="text-xs text-pretty text-content-secondary">
-            Stops active executions for a subscriber immediately when any exit event fires.
-          </p>
           {exitOn.length === 0 ? (
             <p className="text-xs text-content-tertiary">No exit events configured.</p>
           ) : (
@@ -566,9 +547,9 @@ function FlowCanvasInner({
                   <button
                     type="button"
                     onClick={() => onSelect({ kind: "trigger", section: "exit" })}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-raised px-3 py-2 text-left hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface-raised px-3 py-2 text-left transition-colors hover:bg-surface-hover/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
-                    <span className="truncate font-mono text-xs font-medium text-content-primary">
+                    <span className="truncate text-xs font-medium text-content-primary">
                       {ex.detailType}
                     </span>
                     <Badge tone="danger">Exits flow</Badge>

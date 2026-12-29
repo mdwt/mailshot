@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { TimeSeriesPoint } from "@mailshot/shared";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import { listLocalSequences, type LocalSequenceEntry } from "@/lib/local-project";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 import type {
@@ -24,7 +25,7 @@ function summarizeLocalSequences(entries: LocalSequenceEntry[]): LocalSequenceSu
     fromEmail: entry.definition?.sender.fromEmail ?? null,
     transactional: Boolean(entry.definition?.transactional),
     canonical: entry.canonical,
-    error: entry.error,
+    error: entry.error ? formatFriendlyError(entry.error, `read workflow ${entry.id}`) : undefined,
   }));
 }
 
@@ -55,12 +56,6 @@ function fillTimeSeriesWindow(
   return filled;
 }
 
-function getErrorMessage(reason: unknown): string {
-  if (reason instanceof Error) return reason.message;
-  if (typeof reason === "string") return reason;
-  return "Request failed";
-}
-
 async function readLocalSequencesSafe(projectDir: string | null): Promise<LocalSequenceSummary[]> {
   if (!projectDir) return [];
   try {
@@ -72,98 +67,128 @@ async function readLocalSequencesSafe(projectDir: string | null): Promise<LocalS
 }
 
 export async function GET() {
-  const mode = getStudioMode();
-  const projectDir = getProjectDir();
-  const { admin, config, missing, error } = tryGetAdmin();
+  try {
+    const mode = getStudioMode();
+    const projectDir = getProjectDir();
+    const { admin, config, missing, error } = tryGetAdmin();
 
-  if (!admin) {
-    const localSequences = await readLocalSequencesSafe(projectDir);
+    if (!admin) {
+      const localSequences = await readLocalSequencesSafe(projectDir);
+      const payload: DashboardResponse = {
+        configured: false,
+        mode,
+        projectDir,
+        stackName: config.stackName ?? null,
+        region: config.region ?? "us-east-1",
+        missing,
+        error: error ? formatFriendlyError(error, "connect to AWS") : null,
+        identity: null,
+        stack: null,
+        ses: null,
+        sequences: [],
+        broadcasts: [],
+        stats: null,
+        timeSeries: [],
+        localSequences,
+        recentEvents: [],
+        partialErrors: [],
+      };
+      return NextResponse.json(payload);
+    }
+
+    const now = new Date();
+    const today = toIsoDate(now);
+    const thirtyDaysAgo = toIsoDate(new Date(now.getTime() - 29 * 86_400_000));
+
+    const [
+      identityRes,
+      stackRes,
+      sesRes,
+      sequencesRes,
+      broadcastsRes,
+      statsRes,
+      timeSeriesRes,
+      localSeqRes,
+    ] = await Promise.allSettled([
+      admin.system.whoami(),
+      admin.system.stackStatus(),
+      admin.system.sesAccountSummary(),
+      admin.sequences.list(),
+      admin.broadcasts.list(10),
+      admin.engagement.getDeliveryStats(thirtyDaysAgo, today),
+      admin.engagement.getTimeSeries({
+        startDate: thirtyDaysAgo,
+        endDate: today,
+      }),
+      projectDir ? listLocalSequences(projectDir) : Promise.resolve([]),
+    ]);
+
+    const partialErrors: PartialErrorInfo[] = [];
+
+    const unwrap = <T>(
+      res: PromiseSettledResult<T>,
+      source: string,
+      context: string,
+      fallback: T,
+    ): T => {
+      if (res.status === "fulfilled") return res.value;
+      partialErrors.push({
+        source,
+        message: formatFriendlyError(res.reason, context),
+      });
+      return fallback;
+    };
+
+    const identity = unwrap(identityRes, "AWS identity", "verify AWS identity", null);
+    const stack = unwrap(
+      stackRes,
+      "CloudFormation stack",
+      "inspect the CloudFormation stack",
+      null,
+    );
+    const ses = unwrap(sesRes, "SES account", "check Amazon SES status", null);
+    const sequences = unwrap(sequencesRes, "Workflows", "load workflows", []);
+    const broadcasts = unwrap(broadcastsRes, "Broadcasts", "load broadcasts", []);
+    const stats = unwrap(statsRes, "Delivery stats", "load delivery metrics", null);
+    const rawTimeSeries = unwrap(timeSeriesRes, "Engagement trend", "load engagement activity", []);
+    const rawLocalSequences = unwrap(
+      localSeqRes,
+      "Local workflows",
+      "read local workflow files",
+      [],
+    );
+
     const payload: DashboardResponse = {
-      configured: false,
+      configured: true,
       mode,
       projectDir,
       stackName: config.stackName ?? null,
       region: config.region ?? "us-east-1",
-      missing,
-      error: error ?? null,
-      identity: null,
-      stack: null,
-      ses: null,
-      sequences: [],
-      broadcasts: [],
-      stats: null,
-      timeSeries: [],
-      localSequences,
+      missing: [],
+      error: null,
+      identity,
+      stack,
+      ses,
+      sequences,
+      broadcasts,
+      stats,
+      timeSeries:
+        timeSeriesRes.status === "fulfilled" ? fillTimeSeriesWindow(rawTimeSeries, 30, now) : [],
+      localSequences: summarizeLocalSequences(rawLocalSequences),
       recentEvents: [],
-      partialErrors: [],
+      partialErrors,
     };
+
     return NextResponse.json(payload);
+  } catch (err) {
+    const friendly = toFriendlyError(err, "load dashboard overview");
+    return NextResponse.json(
+      {
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
+      },
+      { status: 500 },
+    );
   }
-
-  const now = new Date();
-  const today = toIsoDate(now);
-  const thirtyDaysAgo = toIsoDate(new Date(now.getTime() - 29 * 86_400_000));
-
-  const [
-    identityRes,
-    stackRes,
-    sesRes,
-    sequencesRes,
-    broadcastsRes,
-    statsRes,
-    timeSeriesRes,
-    localSeqRes,
-  ] = await Promise.allSettled([
-    admin.system.whoami(),
-    admin.system.stackStatus(),
-    admin.system.sesStatus(),
-    admin.sequences.list(),
-    admin.broadcasts.list(10),
-    admin.engagement.getDeliveryStats(thirtyDaysAgo, today),
-    admin.engagement.getTimeSeries({
-      startDate: thirtyDaysAgo,
-      endDate: today,
-    }),
-    projectDir ? listLocalSequences(projectDir) : Promise.resolve([]),
-  ]);
-
-  const partialErrors: PartialErrorInfo[] = [];
-
-  const unwrap = <T>(res: PromiseSettledResult<T>, source: string, fallback: T): T => {
-    if (res.status === "fulfilled") return res.value;
-    partialErrors.push({ source, message: getErrorMessage(res.reason) });
-    return fallback;
-  };
-
-  const identity = unwrap(identityRes, "AWS identity", null);
-  const stack = unwrap(stackRes, "CloudFormation stack", null);
-  const ses = unwrap(sesRes, "SES account status", null);
-  const sequences = unwrap(sequencesRes, "Workflows", []);
-  const broadcasts = unwrap(broadcastsRes, "Broadcasts", []);
-  const stats = unwrap(statsRes, "Delivery stats", null);
-  const rawTimeSeries = unwrap(timeSeriesRes, "Engagement time series", []);
-  const rawLocalSequences = unwrap(localSeqRes, "Local sequences", []);
-
-  const payload: DashboardResponse = {
-    configured: true,
-    mode,
-    projectDir,
-    stackName: config.stackName ?? null,
-    region: config.region ?? "us-east-1",
-    missing: [],
-    error: null,
-    identity,
-    stack,
-    ses,
-    sequences,
-    broadcasts,
-    stats,
-    timeSeries:
-      timeSeriesRes.status === "fulfilled" ? fillTimeSeriesWindow(rawTimeSeries, 30, now) : [],
-    localSequences: summarizeLocalSequences(rawLocalSequences),
-    recentEvents: [],
-    partialErrors,
-  };
-
-  return NextResponse.json(payload);
 }

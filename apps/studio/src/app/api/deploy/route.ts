@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { toFriendlyError } from "@/lib/errors";
 import { runProjectCommand, type ProjectCommandStep } from "@/lib/local-project";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 
@@ -10,18 +11,35 @@ const deployPostSchema = z.object({
   confirmStackName: z.string().optional(),
 });
 
-export async function GET() {
-  const mode = getStudioMode();
-  const projectDir = getProjectDir();
-  const { admin, config } = tryGetAdmin();
+function errorJson(err: unknown, context: string, status: number, extra?: Record<string, unknown>) {
+  const friendly = toFriendlyError(err, context);
+  return NextResponse.json(
+    {
+      ...extra,
+      title: friendly.title,
+      error: friendly.message,
+      action: friendly.action,
+    },
+    { status },
+  );
+}
 
-  return NextResponse.json({
-    mode,
-    projectDir,
-    stackName: config.stackName ?? null,
-    region: config.region ?? "us-east-1",
-    awsConfigured: admin !== null,
-  });
+export async function GET() {
+  try {
+    const mode = getStudioMode();
+    const projectDir = getProjectDir();
+    const { admin, config } = tryGetAdmin();
+
+    return NextResponse.json({
+      mode,
+      projectDir,
+      stackName: config.stackName ?? null,
+      region: config.region ?? "us-east-1",
+      awsConfigured: admin !== null,
+    });
+  } catch (err) {
+    return errorJson(err, "inspect deploy environment", 500);
+  }
 }
 
 export async function POST(request: Request) {
@@ -29,25 +47,23 @@ export async function POST(request: Request) {
   const projectDir = getProjectDir();
 
   if (mode !== "local" || !projectDir) {
-    return NextResponse.json(
-      {
-        error:
-          "Infrastructure deploy commands are only enabled when running Mailshot Studio locally.",
-      },
-      { status: 403 },
+    return errorJson(
+      "Infrastructure deploy commands are only available when running Mailshot Studio locally.",
+      "run deploy pipeline",
+      403,
     );
   }
 
   let body: unknown;
   try {
     body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  } catch (err) {
+    return errorJson(err, "read deploy request", 400);
   }
 
   const parsed = deployPostSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid deploy step." }, { status: 400 });
+    return errorJson("Choose a valid pipeline step to run.", "run deploy pipeline", 400);
   }
 
   const { step, confirmStackName } = parsed.data;
@@ -56,17 +72,17 @@ export async function POST(request: Request) {
 
   if (step === "teardown") {
     if (!stackName) {
-      return NextResponse.json(
-        { error: "STACK_NAME is not configured. Cannot confirm teardown." },
-        { status: 400 },
+      return errorJson(
+        "STACK_NAME is not configured yet, so teardown cannot be confirmed.",
+        "teardown stack",
+        400,
       );
     }
     if (confirmStackName !== stackName) {
-      return NextResponse.json(
-        {
-          error: `Type the exact stack name "${stackName}" to confirm teardown.`,
-        },
-        { status: 400 },
+      return errorJson(
+        `Type the exact stack name "${stackName}" to confirm teardown.`,
+        "teardown stack",
+        400,
       );
     }
   }
@@ -84,14 +100,10 @@ export async function POST(request: Request) {
       durationMs: result.durationMs,
     });
   } catch (err) {
-    return NextResponse.json(
-      {
-        ok: false,
-        exitCode: 1,
-        step,
-        error: err instanceof Error ? err.message : "Failed to execute project command.",
-      },
-      { status: 500 },
-    );
+    return errorJson(err, `run ${step}`, 500, {
+      ok: false,
+      exitCode: 1,
+      step,
+    });
   }
 }

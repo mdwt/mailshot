@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createDefaultAiRegistry } from "@mailshot/ai";
 import { DEFAULT_BRAND_THEME } from "@mailshot/sdk/admin";
 import type { AiProviderConfig, AiProviderId, EmailBrandTheme } from "@mailshot/shared";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import { writeProjectEnv } from "@/lib/local-project";
 import {
   getAiConfig,
@@ -68,6 +69,18 @@ const brandThemeSchema = z.object({
     .optional(),
 });
 
+function errorJson(err: unknown, context: string, status: number) {
+  const friendly = toFriendlyError(err, context);
+  return NextResponse.json(
+    {
+      title: friendly.title,
+      error: friendly.message,
+      action: friendly.action,
+    },
+    { status },
+  );
+}
+
 async function buildSettingsPayload() {
   const mode = getStudioMode();
   const projectDir = getProjectDir();
@@ -125,36 +138,32 @@ async function buildSettingsPayload() {
     const [whoamiRes, stackRes, sesRes, brandRes] = await Promise.allSettled([
       admin.system.whoami(),
       admin.system.stackStatus(),
-      admin.system.sesStatus(),
+      admin.system.sesAccountSummary(),
       admin.brand.getTheme(),
     ]);
 
     if (whoamiRes.status === "fulfilled") {
       whoami = whoamiRes.value;
     } else {
-      awsErrors.whoami =
-        whoamiRes.reason instanceof Error ? whoamiRes.reason.message : String(whoamiRes.reason);
+      awsErrors.whoami = formatFriendlyError(whoamiRes.reason, "verify AWS identity");
     }
 
     if (stackRes.status === "fulfilled") {
       stack = stackRes.value;
     } else {
-      awsErrors.stack =
-        stackRes.reason instanceof Error ? stackRes.reason.message : String(stackRes.reason);
+      awsErrors.stack = formatFriendlyError(stackRes.reason, "inspect the CloudFormation stack");
     }
 
     if (sesRes.status === "fulfilled") {
       ses = sesRes.value;
     } else {
-      awsErrors.ses =
-        sesRes.reason instanceof Error ? sesRes.reason.message : String(sesRes.reason);
+      awsErrors.ses = formatFriendlyError(sesRes.reason, "check Amazon SES status");
     }
 
     if (brandRes.status === "fulfilled") {
       brandTheme = brandRes.value;
     } else {
-      awsErrors.brandTheme =
-        brandRes.reason instanceof Error ? brandRes.reason.message : String(brandRes.reason);
+      awsErrors.brandTheme = formatFriendlyError(brandRes.reason, "load brand kit defaults");
     }
   }
 
@@ -182,12 +191,7 @@ export async function GET() {
     const payload = await buildSettingsPayload();
     return NextResponse.json(payload);
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : "Failed to load studio settings.",
-      },
-      { status: 500 },
-    );
+    return errorJson(err, "load studio settings", 500);
   }
 }
 
@@ -195,8 +199,8 @@ export async function PUT(request: Request) {
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  } catch (err) {
+    return errorJson(err, "read request body", 400);
   }
 
   const action =
@@ -212,18 +216,16 @@ export async function PUT(request: Request) {
     const mode = getStudioMode();
     const projectDir = getProjectDir();
     if (mode !== "local" || !projectDir) {
-      return NextResponse.json(
-        {
-          error:
-            "Environment editing is only available in local mode. Set environment variables in your cloud host instead.",
-        },
-        { status: 403 },
+      return errorJson(
+        "Environment editing is only available in local mode. Set environment variables in your cloud host instead.",
+        "update environment variables",
+        403,
       );
     }
 
     const rawEnv = body.env;
     if (!rawEnv || typeof rawEnv !== "object") {
-      return NextResponse.json({ error: "env object is required." }, { status: 400 });
+      return errorJson("Environment updates are missing.", "update environment variables", 400);
     }
 
     const sanitizedUpdates: Record<string, string | null> = {};
@@ -242,28 +244,22 @@ export async function PUT(request: Request) {
       const nextPayload = await buildSettingsPayload();
       return NextResponse.json({ ok: true, ...nextPayload });
     } catch (err) {
-      return NextResponse.json(
-        {
-          error: err instanceof Error ? err.message : "Failed to write .env file.",
-        },
-        { status: 500 },
-      );
+      return errorJson(err, "save environment configuration", 500);
     }
   }
 
   if (action === "save_brand_theme") {
     const { admin, error } = tryGetAdmin();
     if (!admin) {
-      return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+      return errorJson(error ?? "AWS stack is not configured yet.", "save brand kit", 400);
     }
 
     const parsed = brandThemeSchema.safeParse(body.brandTheme);
     if (!parsed.success) {
-      return NextResponse.json(
-        {
-          error: parsed.error.issues[0]?.message ?? "Invalid brand theme values.",
-        },
-        { status: 400 },
+      return errorJson(
+        parsed.error.issues[0]?.message ?? "Please check your brand kit values and try again.",
+        "save brand kit",
+        400,
       );
     }
 
@@ -277,12 +273,7 @@ export async function PUT(request: Request) {
       });
       return NextResponse.json({ ok: true, brandTheme: saved });
     } catch (err) {
-      return NextResponse.json(
-        {
-          error: err instanceof Error ? err.message : "Failed to save brand theme.",
-        },
-        { status: 500 },
-      );
+      return errorJson(err, "save brand kit", 500);
     }
   }
 
@@ -330,7 +321,7 @@ export async function PUT(request: Request) {
           provider: resolved.provider,
           model: resolved.model,
           validation,
-          message: `${adapter.label} adapter configured for ${resolved.model}.`,
+          message: `${adapter.label} adapter ready for ${resolved.model}.`,
         });
       } catch (err) {
         return NextResponse.json({
@@ -339,64 +330,46 @@ export async function PUT(request: Request) {
           provider: resolved.provider,
           model: resolved.model,
           validation,
-          message: err instanceof Error ? err.message : "Unable to initialize AI model.",
+          message: formatFriendlyError(err, "validate the AI provider"),
         });
       }
     }
 
     const { admin, error } = tryGetAdmin();
     if (!admin) {
-      return NextResponse.json(
-        {
-          ok: false,
-          target: "aws",
-          message: error ?? "AWS stack is not configured.",
-        },
-        { status: 400 },
-      );
+      return errorJson(error ?? "AWS stack is not configured yet.", "test AWS connection", 400);
     }
 
     const [whoamiRes, stackRes, sesRes] = await Promise.allSettled([
       admin.system.whoami(),
       admin.system.stackStatus(),
-      admin.system.sesStatus(),
+      admin.system.sesAccountSummary(),
     ]);
 
     const ok = whoamiRes.status === "fulfilled";
+    const errors: Record<string, string> = {};
+    if (whoamiRes.status === "rejected") {
+      errors.whoami = formatFriendlyError(whoamiRes.reason, "verify AWS identity");
+    }
+    if (stackRes.status === "rejected") {
+      errors.stack = formatFriendlyError(stackRes.reason, "inspect the CloudFormation stack");
+    }
+    if (sesRes.status === "rejected") {
+      errors.ses = formatFriendlyError(sesRes.reason, "check Amazon SES status");
+    }
+
     return NextResponse.json({
       ok,
       target: "aws",
       whoami: whoamiRes.status === "fulfilled" ? whoamiRes.value : null,
       stack: stackRes.status === "fulfilled" ? stackRes.value : null,
       ses: sesRes.status === "fulfilled" ? sesRes.value : null,
-      errors: {
-        ...(whoamiRes.status === "rejected"
-          ? {
-              whoami:
-                whoamiRes.reason instanceof Error
-                  ? whoamiRes.reason.message
-                  : String(whoamiRes.reason),
-            }
-          : {}),
-        ...(stackRes.status === "rejected"
-          ? {
-              stack:
-                stackRes.reason instanceof Error
-                  ? stackRes.reason.message
-                  : String(stackRes.reason),
-            }
-          : {}),
-        ...(sesRes.status === "rejected"
-          ? {
-              ses: sesRes.reason instanceof Error ? sesRes.reason.message : String(sesRes.reason),
-            }
-          : {}),
-      },
+      errors,
       message: ok
         ? `Connected to AWS account ${whoamiRes.value.account} (${whoamiRes.value.region}).`
-        : "Unable to authenticate with AWS STS.",
+        : (errors.whoami ?? "Unable to verify AWS credentials."),
     });
   }
 
-  return NextResponse.json({ error: "Unsupported settings action." }, { status: 400 });
+  return errorJson("Unsupported settings action.", "update settings", 400);
 }

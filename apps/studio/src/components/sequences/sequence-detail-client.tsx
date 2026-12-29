@@ -25,6 +25,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { formatNumber } from "@/lib/utils";
 
 function statusBadge(status: SequenceDeployStatus) {
@@ -32,7 +33,7 @@ function statusBadge(status: SequenceDeployStatus) {
     case "deployed":
       return <Badge tone="success">Deployed</Badge>;
     case "local-only":
-      return <Badge tone="accent">Local only</Badge>;
+      return <Badge tone="accent">Local draft</Badge>;
     case "deployed-only":
       return <Badge tone="neutral">Cloud only</Badge>;
   }
@@ -92,29 +93,29 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
   const handleSave = async () => {
     if (!draft || readOnly) return;
     setSaving(true);
+    const toastId = toast.loading("Saving workflow…");
     try {
-      const res = await fetch(`/api/sequences/${encodeURIComponent(initialData.id)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dir: initialData.local?.dir ?? initialData.id,
-          definition: draft,
-        }),
-      });
-      const data = (await res.json()) as {
-        error?: string;
-        definition?: SequenceDefinition;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to save sequence.config.ts.");
-      }
+      const data = await studioFetch<{ definition?: SequenceDefinition }>(
+        `/api/sequences/${encodeURIComponent(initialData.id)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dir: initialData.local?.dir ?? initialData.id,
+            definition: draft,
+          }),
+        },
+        "save workflow changes",
+      );
       const nextSaved = data.definition ?? draft;
       setSavedDefinition(nextSaved);
       setDraft(nextSaved);
       setWasNonCanonical(false);
-      toast.success("Saved sequence.config.ts — run Deploy to push changes to AWS");
+      toast.success("Saved sequence.config.ts — run Deploy to push changes to AWS", {
+        id: toastId,
+      });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save workflow.");
+      toast.error(formatFriendlyError(err, "save workflow changes"), { id: toastId });
     } finally {
       setSaving(false);
     }
@@ -132,7 +133,7 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
       <div>
         <Link
           href="/sequences"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-content-secondary hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-content-secondary transition-colors hover:text-content-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           <ArrowLeft className="size-4 shrink-0" aria-hidden="true" />
           Workflows
@@ -140,10 +141,10 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
       </div>
 
       {/* Header */}
-      <header className="flex flex-col gap-4 pb-6 hairline-b sm:flex-row sm:items-end sm:justify-between">
+      <header className="flex flex-col gap-4 pb-5 hairline-b sm:flex-row sm:items-end sm:justify-between">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-mono text-2xl font-semibold tracking-tight text-balance text-content-primary">
+            <h1 className="text-xl font-semibold tracking-tight text-balance text-content-primary sm:text-2xl">
               {initialData.id}
             </h1>
             {statusBadge(initialData.status)}
@@ -152,9 +153,7 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-content-secondary">
-            {senderLabel && (
-              <span className="font-mono text-xs text-content-secondary">{senderLabel}</span>
-            )}
+            {senderLabel && <span className="text-sm text-content-secondary">{senderLabel}</span>}
             <span className="text-xs text-content-tertiary tabular-nums">
               {formatNumber(activeCount)} active {activeCount === 1 ? "subscriber" : "subscribers"}
             </span>
@@ -180,21 +179,17 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
         )}
       </header>
 
-      {/* Warnings / local error banners */}
+      {/* Warnings / local error banners (borderless recessed wells) */}
       {initialData.local?.error && (
-        <div
-          role="alert"
-          className="rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger"
-        >
-          Could not evaluate local <code className="font-mono">sequence.config.ts</code>:{" "}
-          {initialData.local.error}
+        <div role="alert" className="rounded-xl bg-danger-soft/80 px-4 py-3 text-sm text-danger">
+          Could not evaluate local sequence.config.ts: {initialData.local.error}
         </div>
       )}
 
       {initialData.warnings.length > 0 && (
         <div
           role="status"
-          className="flex flex-col gap-1 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs text-warning"
+          className="flex flex-col gap-1 rounded-xl bg-warning-soft/80 px-4 py-3 text-xs text-warning"
         >
           {initialData.warnings.map((warning, idx) => (
             <p key={idx}>{warning}</p>
@@ -214,7 +209,7 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
           </TabsTrigger>
           <TabsTrigger value="subscribers">
             Active subscribers
-            <span className="font-mono text-xs text-content-tertiary tabular-nums">
+            <span className="text-xs text-content-tertiary tabular-nums">
               {formatNumber(subscribers.length)}
             </span>
           </TabsTrigger>
@@ -230,7 +225,7 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
 
         <TabsContent value="flow">
           {draft ? (
-            <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
               <FlowCanvas
                 definition={draft}
                 funnel={initialData.funnel}

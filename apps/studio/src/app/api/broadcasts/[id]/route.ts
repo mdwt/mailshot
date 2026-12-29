@@ -1,12 +1,25 @@
 import { NextResponse } from "next/server";
+import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
 
+function errorResponse(err: unknown, context: string, status = 500) {
+  const friendly = toFriendlyError(err, context);
+  return NextResponse.json(
+    {
+      title: friendly.title,
+      error: friendly.message,
+      ...(friendly.action ? { action: friendly.action } : {}),
+    },
+    { status },
+  );
+}
+
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return errorResponse(error ?? "AWS stack is not configured.", "load campaign details", 400);
   }
 
   const { id } = await context.params;
@@ -19,24 +32,27 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     ]);
 
     if (!broadcast) {
-      return NextResponse.json({ error: `Broadcast "${broadcastId}" not found.` }, { status: 404 });
+      return errorResponse(
+        `Broadcast "${broadcastId}" could not be found.`,
+        "load campaign details",
+        404,
+      );
     }
 
     return NextResponse.json({ broadcast, funnel });
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : "Failed to load broadcast details.",
-      },
-      { status: 500 },
-    );
+    return errorResponse(err, "load campaign details", 500);
   }
 }
 
 export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return NextResponse.json({ error: error ?? "AWS stack is not configured." }, { status: 400 });
+    return errorResponse(
+      error ?? "AWS stack is not configured.",
+      "cancel the scheduled broadcast",
+      400,
+    );
   }
 
   const { id } = await context.params;
@@ -46,11 +62,6 @@ export async function DELETE(_request: Request, context: { params: Promise<{ id:
     const result = await admin.broadcasts.cancelScheduled(broadcastId);
     return NextResponse.json(result);
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : "Failed to cancel scheduled broadcast.",
-      },
-      { status: 500 },
-    );
+    return errorResponse(err, "cancel the scheduled broadcast", 500);
   }
 }

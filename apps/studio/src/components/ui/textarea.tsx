@@ -47,7 +47,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           aria-describedby={describedBy}
           onKeyDown={handleKeyDown}
           className={cn(
-            "min-h-24 w-full rounded-lg border bg-surface-page px-3 py-2 text-base text-content-primary placeholder:text-content-tertiary pointer-fine:text-sm",
+            "min-h-24 w-full rounded-lg border bg-surface-raised px-3 py-2 text-base text-content-primary placeholder:text-content-tertiary pointer-fine:text-sm",
             "border-border-strong hover:border-content-tertiary",
             "focus-visible:border-accent focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent",
             "disabled:cursor-not-allowed disabled:border-border-subtle disabled:bg-surface-sunken disabled:text-content-disabled",

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { SequenceDefinition, SequenceStatsCounters, SequenceStep } from "@mailshot/shared";
 import type { SequenceInfo } from "@mailshot/sdk/admin";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import {
   listLocalSequences,
   saveLocalSequence,
@@ -13,6 +14,8 @@ import type {
   SequenceDeployStatus,
   SequenceListItem,
   SequencesListResponse,
+  SequencesListSummary,
+  SequencesStatusFilter,
 } from "@/components/sequences/types";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +27,27 @@ const EMPTY_COUNTERS: SequenceStatsCounters = {
   bounceCount: 0,
   complaintCount: 0,
 };
+
+const ALLOWED_STATUSES = new Set<SequencesStatusFilter>(["all", "deployed", "draft"]);
+
+function parseStatusFilter(raw: string | null): SequencesStatusFilter {
+  if (raw && ALLOWED_STATUSES.has(raw as SequencesStatusFilter)) {
+    return raw as SequencesStatusFilter;
+  }
+  return "all";
+}
+
+function errorResponse(err: unknown, context: string, status = 500) {
+  const friendly = toFriendlyError(err, context);
+  return NextResponse.json(
+    {
+      title: friendly.title,
+      error: friendly.message,
+      ...(friendly.action ? { action: friendly.action } : {}),
+    },
+    { status },
+  );
+}
 
 const subscriberMappingSchema = z.object({
   email: z.string().min(1),
@@ -117,19 +141,77 @@ const createSequenceBodySchema = z.object({
   definition: sequenceDefinitionSchema,
 });
 
-export async function GET() {
+function computeSummary(allSequences: SequenceListItem[]): SequencesListSummary {
+  let deployedCount = 0;
+  let draftCount = 0;
+  let activeSubscribers = 0;
+  let totalDelivered = 0;
+  let totalOpens = 0;
+
+  for (const seq of allSequences) {
+    if (seq.status === "local-only") {
+      draftCount++;
+    } else {
+      deployedCount++;
+    }
+    activeSubscribers += seq.activeExecutionCount;
+    totalDelivered += seq.counters.deliveryCount;
+    totalOpens += seq.counters.openCount;
+  }
+
+  return {
+    totalWorkflows: allSequences.length,
+    deployedCount,
+    draftCount,
+    activeSubscribers,
+    totalDelivered,
+    avgOpenRate: totalDelivered > 0 ? totalOpens / totalDelivered : 0,
+  };
+}
+
+function matchesSequenceFilter(
+  seq: SequenceListItem,
+  query: string,
+  status: SequencesStatusFilter,
+): boolean {
+  if (status === "deployed" && seq.status === "local-only") {
+    return false;
+  }
+  if (status === "draft" && seq.status !== "local-only") {
+    return false;
+  }
+  if (query) {
+    const haystack = [
+      seq.id,
+      seq.triggerDetailType ?? "",
+      seq.sender?.fromName ?? "",
+      seq.sender?.fromEmail ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    if (!haystack.includes(query)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const query = url.searchParams.get("q")?.trim().toLowerCase() ?? "";
+  const statusFilter = parseStatusFilter(url.searchParams.get("status"));
+
   const mode = getStudioMode();
   const projectDir = getProjectDir();
   const { admin, error: configError } = tryGetAdmin();
 
-  let awsError = configError;
+  let awsError = configError ? formatFriendlyError(configError, "connect to AWS") : undefined;
 
   const [localEntries, deployedEntries] = await Promise.all([
     projectDir ? listLocalSequences(projectDir) : Promise.resolve<LocalSequenceEntry[]>([]),
     admin
       ? admin.sequences.list().catch((err: unknown) => {
-          awsError =
-            err instanceof Error ? err.message : "Failed to load deployed workflows from AWS.";
+          awsError = formatFriendlyError(err, "load deployed workflows");
           return [] as SequenceInfo[];
         })
       : Promise.resolve<SequenceInfo[]>([]),
@@ -149,7 +231,7 @@ export async function GET() {
     a.localeCompare(b),
   );
 
-  const sequences: SequenceListItem[] = allIds.map((id) => {
+  const allSequences: SequenceListItem[] = allIds.map((id) => {
     const local = localById.get(id);
     const deployed = deployedById.get(id);
 
@@ -186,11 +268,15 @@ export async function GET() {
     };
   });
 
+  const summary = computeSummary(allSequences);
+  const sequences = allSequences.filter((seq) => matchesSequenceFilter(seq, query, statusFilter));
+
   const payload: SequencesListResponse = {
     mode,
     awsConfigured: admin !== null,
     awsError,
     sequences,
+    summary,
   };
 
   return NextResponse.json(payload);
@@ -201,9 +287,10 @@ export async function POST(request: Request) {
   const projectDir = getProjectDir();
 
   if (mode === "cloud" || !projectDir) {
-    return NextResponse.json(
-      { error: "Creating workflows is only available in local mode." },
-      { status: 400 },
+    return errorResponse(
+      "Creating workflows is only available in local mode.",
+      "create the workflow",
+      400,
     );
   }
 
@@ -211,33 +298,33 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    return errorResponse("Invalid request payload.", "create the workflow", 400);
   }
 
   const parsed = createSequenceBodySchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid workflow definition." },
-      { status: 400 },
+    return errorResponse(
+      parsed.error.issues[0]?.message ?? "Please review the workflow fields.",
+      "create the workflow",
+      400,
     );
   }
 
   const id = parsed.data.id.trim();
   if (!isValidSequenceId(id)) {
-    return NextResponse.json(
-      {
-        error:
-          "Workflow ID must be lowercase kebab-case (letters, numbers, and single hyphens, e.g. trial-onboarding).",
-      },
-      { status: 400 },
+    return errorResponse(
+      "Workflow ID must be lowercase kebab-case (letters, numbers, and single hyphens, e.g. trial-onboarding).",
+      "create the workflow",
+      400,
     );
   }
 
   const existing = await listLocalSequences(projectDir);
   if (existing.some((entry) => entry.id === id || entry.dir === id)) {
-    return NextResponse.json(
-      { error: `Workflow "${id}" already exists in sequences/.` },
-      { status: 409 },
+    return errorResponse(
+      `Workflow "${id}" already exists in sequences/.`,
+      "create the workflow",
+      409,
     );
   }
 
@@ -259,11 +346,6 @@ export async function POST(request: Request) {
       { status: 201 },
     );
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : "Failed to save workflow configuration.",
-      },
-      { status: 500 },
-    );
+    return errorResponse(err, "save the workflow configuration", 500);
   }
 }

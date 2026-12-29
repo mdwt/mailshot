@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { DEFAULT_EMAIL_THEME, resolveEmailTheme } from "@mailshot/email-components";
 import type { EmailBrandTheme } from "@mailshot/shared";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -12,7 +13,7 @@ const brandThemeSchema = z.object({
   accentColor: z
     .string()
     .trim()
-    .regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/, "Use a hex color like #d95d16."),
+    .regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/, "Use a hex color like #18181b."),
   accentTextColor: z.string().trim().optional(),
   backgroundColor: z.string().trim().optional(),
   surfaceColor: z.string().trim().optional(),
@@ -65,8 +66,7 @@ export async function GET() {
       theme: DEFAULT_EMAIL_THEME,
       persisted: false,
       awsConfigured: true,
-      warning:
-        err instanceof Error ? err.message : "Unable to load saved brand theme from DynamoDB.",
+      warning: formatFriendlyError(err, "load your saved brand kit"),
     });
   }
 }
@@ -76,14 +76,21 @@ export async function PUT(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid request",
+        error: "We couldn't read the brand kit data sent to the server.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = brandThemeSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       {
-        error: parsed.error.issues[0]?.message ?? "Invalid brand theme settings.",
+        title: "Check brand kit fields",
+        error: parsed.error.issues[0]?.message ?? "Please check your brand kit settings.",
         details: parsed.error.flatten(),
       },
       { status: 400 },
@@ -102,7 +109,7 @@ export async function PUT(request: Request) {
       theme: merged,
       persisted: false,
       awsConfigured: false,
-      message: "Applied to your preview. Configure AWS in Settings to persist across sessions.",
+      message: "Applied to your preview. Connect AWS in Settings to save across sessions.",
     });
   }
 
@@ -114,9 +121,12 @@ export async function PUT(request: Request) {
       awsConfigured: true,
     });
   } catch (err) {
+    const friendly = toFriendlyError(err, "save your brand kit");
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to save brand theme to DynamoDB.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: 500 },
     );

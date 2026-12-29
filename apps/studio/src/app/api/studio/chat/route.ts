@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Spec } from "@json-render/core";
 import { createDefaultAiRegistry, streamEmailDesignChat } from "@mailshot/ai";
 import type { AiProviderConfig, EmailBrandTheme } from "@mailshot/shared";
+import { toFriendlyError } from "@/lib/errors";
 import { getAiConfig } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -28,7 +29,7 @@ const chatRequestSchema = z.object({
 
 function formatMissingConfigMessage(providerLabel: string, missing: string[]): string {
   const vars = missing.join(", ");
-  return `${providerLabel} is not configured yet. Set ${vars} in your environment or configure an AI provider in /settings.`;
+  return `${providerLabel} isn't configured yet. Set ${vars} or choose a connected provider in Settings.`;
 }
 
 export async function POST(request: Request) {
@@ -36,14 +37,21 @@ export async function POST(request: Request) {
   try {
     rawBody = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    return NextResponse.json(
+      {
+        title: "Invalid request",
+        error: "We couldn't read the chat message sent to the server.",
+      },
+      { status: 400 },
+    );
   }
 
   const parsed = chatRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json(
       {
-        error: "Invalid chat request payload.",
+        title: "Invalid chat request",
+        error: "Please refresh the studio and try sending your prompt again.",
         details: parsed.error.flatten(),
       },
       { status: 400 },
@@ -58,12 +66,12 @@ export async function POST(request: Request) {
   try {
     adapter = registry.get(config.provider);
   } catch (err) {
+    const friendly = toFriendlyError(err, "select the AI provider");
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Unknown AI provider. Select a supported provider in /settings.",
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action ?? "Choose a supported provider in Settings.",
       },
       { status: 400 },
     );
@@ -73,7 +81,9 @@ export async function POST(request: Request) {
   if (!validation.valid) {
     return NextResponse.json(
       {
+        title: "AI provider not configured",
         error: formatMissingConfigMessage(adapter.label, validation.missing),
+        action: "Open Settings to configure your AI provider and credentials.",
         provider: config.provider,
         missing: validation.missing,
       },
@@ -95,12 +105,15 @@ export async function POST(request: Request) {
 
     return result.toUIMessageStreamResponse();
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to start AI design stream.";
-    const isConfigError = /missing|api key|credential|unauthorized|not configured/i.test(message);
+    const friendly = toFriendlyError(err, "generate email updates");
+    const raw = err instanceof Error ? err.message : "";
+    const isConfigError = /missing|api key|credential|unauthorized|not configured/i.test(raw);
 
     return NextResponse.json(
       {
-        error: isConfigError ? `${message} Check your AI provider settings in /settings.` : message,
+        title: friendly.title,
+        error: friendly.message,
+        action: friendly.action,
       },
       { status: isConfigError ? 400 : 500 },
     );

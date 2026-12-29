@@ -7,6 +7,7 @@ import type {
   SequenceInfo,
   SequenceSubscriber,
 } from "@mailshot/sdk/admin";
+import { formatFriendlyError } from "@/lib/errors";
 import { listLocalSequences, type LocalSequenceEntry } from "@/lib/local-project";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 import { SequenceDetailClient } from "@/components/sequences/sequence-detail-client";
@@ -30,7 +31,7 @@ async function loadSequenceDetail(id: string): Promise<SequenceDetailResponse | 
   const projectDir = getProjectDir();
   const { admin, error: configError } = tryGetAdmin();
 
-  let awsError = configError;
+  let awsError = configError ? formatFriendlyError(configError, "connect to AWS") : undefined;
   const warnings: string[] = [];
 
   const localEntries: LocalSequenceEntry[] = projectDir ? await listLocalSequences(projectDir) : [];
@@ -46,23 +47,15 @@ async function loadSequenceDetail(id: string): Promise<SequenceDetailResponse | 
   if (admin) {
     const [deployedList, subscribersRes, funnelRes] = await Promise.all([
       admin.sequences.list().catch((err: unknown) => {
-        awsError = err instanceof Error ? err.message : "Failed to list deployed workflows.";
+        awsError = formatFriendlyError(err, "load deployed workflows");
         return [] as SequenceInfo[];
       }),
       admin.sequences.listSubscribers(id, 100).catch((err: unknown) => {
-        warnings.push(
-          err instanceof Error
-            ? `Active subscribers unavailable: ${err.message}`
-            : "Active subscribers unavailable.",
-        );
+        warnings.push(formatFriendlyError(err, "load active subscribers"));
         return { sequenceId: id, activeCount: 0, subscribers: [] as SequenceSubscriber[] };
       }),
       admin.engagement.getSequenceFunnel(id).catch((err: unknown) => {
-        warnings.push(
-          err instanceof Error
-            ? `Funnel metrics unavailable: ${err.message}`
-            : "Funnel metrics unavailable.",
-        );
+        warnings.push(formatFriendlyError(err, "load funnel metrics"));
         return [] as StepFunnelMetric[];
       }),
     ]);
@@ -77,11 +70,7 @@ async function loadSequenceDetail(id: string): Promise<SequenceDetailResponse | 
         ? admin.sequences
             .getFailedExecutions(deployed.stateMachineArn, { limit: 50 })
             .catch((err: unknown) => {
-              warnings.push(
-                err instanceof Error
-                  ? `Failed executions unavailable: ${err.message}`
-                  : "Failed executions unavailable.",
-              );
+              warnings.push(formatFriendlyError(err, "load failed executions"));
               return [] as FailedExecutionSummary[];
             })
         : Promise.resolve<FailedExecutionSummary[]>([]),
@@ -95,11 +84,7 @@ async function loadSequenceDetail(id: string): Promise<SequenceDetailResponse | 
               return res;
             })
             .catch((err: unknown) => {
-              warnings.push(
-                err instanceof Error
-                  ? `Could not reconstruct workflow from AWS: ${err.message}`
-                  : "Could not reconstruct workflow from AWS.",
-              );
+              warnings.push(formatFriendlyError(err, "reconstruct workflow from AWS"));
               return null as ExportedSequence | null;
             })
         : Promise.resolve<ExportedSequence | null>(null),

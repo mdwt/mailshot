@@ -9,6 +9,7 @@ import type {
   SequenceInfo,
   SequenceSubscriber,
 } from "@mailshot/sdk/admin";
+import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
 import {
   listLocalSequences,
   saveLocalSequence,
@@ -20,6 +21,18 @@ import type { SequenceDeployStatus, SequenceDetailResponse } from "@/components/
 export const dynamic = "force-dynamic";
 
 const SAFE_DIR_REGEX = /^[a-zA-Z0-9._-]+$/;
+
+function errorResponse(err: unknown, context: string, status = 500) {
+  const friendly = toFriendlyError(err, context);
+  return NextResponse.json(
+    {
+      title: friendly.title,
+      error: friendly.message,
+      ...(friendly.action ? { action: friendly.action } : {}),
+    },
+    { status },
+  );
+}
 
 const subscriberMappingSchema = z.object({
   email: z.string().min(1),
@@ -122,7 +135,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const projectDir = getProjectDir();
   const { admin, error: configError } = tryGetAdmin();
 
-  let awsError = configError;
+  let awsError = configError ? formatFriendlyError(configError, "connect to AWS") : undefined;
   const warnings: string[] = [];
 
   const localEntries: LocalSequenceEntry[] = projectDir ? await listLocalSequences(projectDir) : [];
@@ -138,23 +151,15 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (admin) {
     const [deployedList, subscribersRes, funnelRes] = await Promise.all([
       admin.sequences.list().catch((err: unknown) => {
-        awsError = err instanceof Error ? err.message : "Failed to list deployed workflows.";
+        awsError = formatFriendlyError(err, "load deployed workflows");
         return [] as SequenceInfo[];
       }),
       admin.sequences.listSubscribers(id, 100).catch((err: unknown) => {
-        warnings.push(
-          err instanceof Error
-            ? `Active subscribers unavailable: ${err.message}`
-            : "Active subscribers unavailable.",
-        );
+        warnings.push(formatFriendlyError(err, "load active subscribers"));
         return { sequenceId: id, activeCount: 0, subscribers: [] as SequenceSubscriber[] };
       }),
       admin.engagement.getSequenceFunnel(id).catch((err: unknown) => {
-        warnings.push(
-          err instanceof Error
-            ? `Funnel metrics unavailable: ${err.message}`
-            : "Funnel metrics unavailable.",
-        );
+        warnings.push(formatFriendlyError(err, "load funnel metrics"));
         return [] as StepFunnelMetric[];
       }),
     ]);
@@ -169,11 +174,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         ? admin.sequences
             .getFailedExecutions(deployed.stateMachineArn, { limit: 50 })
             .catch((err: unknown) => {
-              warnings.push(
-                err instanceof Error
-                  ? `Failed executions unavailable: ${err.message}`
-                  : "Failed executions unavailable.",
-              );
+              warnings.push(formatFriendlyError(err, "load failed executions"));
               return [] as FailedExecutionSummary[];
             })
         : Promise.resolve<FailedExecutionSummary[]>([]),
@@ -187,11 +188,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
               return res;
             })
             .catch((err: unknown) => {
-              warnings.push(
-                err instanceof Error
-                  ? `Could not reconstruct workflow from AWS: ${err.message}`
-                  : "Could not reconstruct workflow from AWS.",
-              );
+              warnings.push(formatFriendlyError(err, "reconstruct workflow from AWS"));
               return null as ExportedSequence | null;
             })
         : Promise.resolve<ExportedSequence | null>(null),
@@ -202,9 +199,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   }
 
   if (!local && !deployed && !exported) {
-    return NextResponse.json(
-      { error: `Workflow "${id}" was not found locally or in AWS.` },
-      { status: 404 },
+    return errorResponse(
+      `Workflow "${id}" was not found locally or in AWS.`,
+      "load workflow details",
+      404,
     );
   }
 
@@ -241,9 +239,10 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
   const projectDir = getProjectDir();
 
   if (mode === "cloud" || !projectDir) {
-    return NextResponse.json(
-      { error: "Saving workflow changes is only available in local mode." },
-      { status: 400 },
+    return errorResponse(
+      "Saving workflow changes is only available in local mode.",
+      "save workflow changes",
+      400,
     );
   }
 
@@ -251,14 +250,15 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    return errorResponse("Invalid request payload.", "save workflow changes", 400);
   }
 
   const parsed = putBodySchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid workflow update payload." },
-      { status: 400 },
+    return errorResponse(
+      parsed.error.issues[0]?.message ?? "Please review the workflow fields.",
+      "save workflow changes",
+      400,
     );
   }
 
@@ -267,9 +267,10 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
   const targetDir = (parsed.data.dir ?? existing?.dir ?? id).trim();
 
   if (!targetDir || targetDir === "." || targetDir === ".." || !SAFE_DIR_REGEX.test(targetDir)) {
-    return NextResponse.json(
-      { error: `Invalid sequence directory "${targetDir}".` },
-      { status: 400 },
+    return errorResponse(
+      `Invalid sequence directory "${targetDir}".`,
+      "save workflow changes",
+      400,
     );
   }
 
@@ -286,12 +287,7 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
         canonical: true,
       });
     } catch (err) {
-      return NextResponse.json(
-        {
-          error: err instanceof Error ? err.message : "Failed to write sequence.config.ts.",
-        },
-        { status: 500 },
-      );
+      return errorResponse(err, "save sequence.config.ts", 500);
     }
   }
 
@@ -309,17 +305,13 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
         canonical: false,
       });
     } catch (err) {
-      return NextResponse.json(
-        {
-          error: err instanceof Error ? err.message : "Failed to write raw sequence.config.ts.",
-        },
-        { status: 500 },
-      );
+      return errorResponse(err, "save sequence.config.ts", 500);
     }
   }
 
-  return NextResponse.json(
-    { error: "Request must include either 'definition' or 'source'." },
-    { status: 400 },
+  return errorResponse(
+    "Request must include either a workflow definition or source.",
+    "save workflow changes",
+    400,
   );
 }

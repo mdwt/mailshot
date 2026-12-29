@@ -4,11 +4,18 @@ import * as React from "react";
 import { Check, Cloud, Copy, Cpu, FileCode2, Palette, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { AiProviderSummary, AiValidationResult } from "@mailshot/ai";
-import type { CallerIdentityInfo, SesStatusInfo, StackStatusInfo } from "@mailshot/sdk/admin";
+import type {
+  CallerIdentityInfo,
+  SesIdentitySummary,
+  SesStatusInfo,
+  StackStatusInfo,
+} from "@mailshot/sdk/admin";
 import type { AiProviderId, EmailBrandTheme } from "@mailshot/shared";
 import {
   Badge,
   Button,
+  EmptyState,
+  InfoTooltip,
   Input,
   Label,
   PageHeader,
@@ -28,9 +35,19 @@ import {
   TableRow,
   Textarea,
 } from "@/components/ui";
+import {
+  DataTable,
+  type DataTableColumnDef,
+  type OnChangeFn,
+  type SortingState,
+} from "@/components/ui/data-table";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { cn, formatDateTime, formatNumber } from "@/lib/utils";
 
 type SettingsSection = "aws" | "ai" | "brand" | "env";
+type IdentityStatusFilter = "all" | "verified" | "pending" | "failed";
+type IdentitySortField = "identityName" | "identityType" | "verificationStatus";
+type SesAccountSummary = Omit<SesStatusInfo, "identities">;
 
 interface RedactedAiConfig {
   provider: AiProviderId;
@@ -65,12 +82,24 @@ interface SettingsPayload {
   envKeysPresent: Record<string, boolean>;
   whoami: CallerIdentityInfo | null;
   stack: StackStatusInfo | null;
-  ses: SesStatusInfo | null;
+  ses: SesAccountSummary | null;
   awsErrors: Record<string, string>;
   aiProviders: AiProviderSummary[];
   aiConfig: RedactedAiConfig;
   aiValidation: AiValidationResult;
   brandTheme: EmailBrandTheme;
+}
+
+interface SesIdentitiesPageResponse {
+  configured: boolean;
+  items: SesIdentitySummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  verifiedCount: number;
+  failedCount: number;
+  pendingCount: number;
 }
 
 interface EnvFieldSpec {
@@ -133,7 +162,7 @@ const ENV_SCHEMA: EnvFieldSpec[] = [
   {
     key: "SES_CONFIG_SET_NAME",
     label: "SES configuration set",
-    hint: "Optional SES configuration set for open/click tracking",
+    hint: "Optional SES configuration set for open and click tracking",
     placeholder: "mailshot-tracking",
   },
   {
@@ -153,33 +182,12 @@ const ENV_SCHEMA: EnvFieldSpec[] = [
 const SECTION_NAV: Array<{
   id: SettingsSection;
   label: string;
-  description: string;
   icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
 }> = [
-  {
-    id: "aws",
-    label: "AWS & SES",
-    description: "Connection, stack, quota",
-    icon: Cloud,
-  },
-  {
-    id: "ai",
-    label: "AI providers",
-    description: "Ports & adapters",
-    icon: Cpu,
-  },
-  {
-    id: "brand",
-    label: "Brand kit",
-    description: "Default email theme",
-    icon: Palette,
-  },
-  {
-    id: "env",
-    label: "Environment",
-    description: ".env configuration",
-    icon: FileCode2,
-  },
+  { id: "aws", label: "AWS & SES", icon: Cloud },
+  { id: "ai", label: "AI providers", icon: Cpu },
+  { id: "brand", label: "Brand kit", icon: Palette },
+  { id: "env", label: "Environment", icon: FileCode2 },
 ];
 
 function getApiKeyEnvVarForProvider(provider: AiProviderId): string | null {
@@ -197,13 +205,44 @@ function getApiKeyEnvVarForProvider(provider: AiProviderId): string | null {
   }
 }
 
+function formatVerificationStatus(status: string): {
+  label: string;
+  tone: "success" | "warning" | "danger";
+} {
+  const upper = status.toUpperCase();
+  if (upper === "SUCCESS") return { label: "Verified", tone: "success" };
+  if (upper === "FAILED" || upper === "TEMPORARY_FAILURE") {
+    return { label: upper === "TEMPORARY_FAILURE" ? "Temp failure" : "Failed", tone: "danger" };
+  }
+  return { label: "Pending", tone: "warning" };
+}
+
 export function SettingsClient() {
   const [section, setSection] = React.useState<SettingsSection>("aws");
   const [data, setData] = React.useState<SettingsPayload | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
   // AWS connection test
   const [testingAws, setTestingAws] = React.useState(false);
+
+  // Server-driven SES Identities DataTable state
+  const [identitiesData, setIdentitiesData] = React.useState<SesIdentitiesPageResponse | null>(
+    null,
+  );
+  const [identitiesLoading, setIdentitiesLoading] = React.useState(false);
+  const [identitiesFetching, setIdentitiesFetching] = React.useState(false);
+  const [identitiesError, setIdentitiesError] = React.useState<string | null>(null);
+  const [identitiesPage, setIdentitiesPage] = React.useState(1);
+  const [identitiesPageSize, setIdentitiesPageSize] = React.useState(15);
+  const [identitiesSearchInput, setIdentitiesSearchInput] = React.useState("");
+  const [identitiesQuery, setIdentitiesQuery] = React.useState("");
+  const [identitiesStatus, setIdentitiesStatus] = React.useState<IdentityStatusFilter>("all");
+  const [identitiesSorting, setIdentitiesSorting] = React.useState<SortingState>([
+    { id: "identityName", desc: false },
+  ]);
+  const hasIdentitiesRef = React.useRef(false);
+  const identitiesAbortRef = React.useRef<AbortController | null>(null);
 
   // AI provider form state
   const [aiProvider, setAiProvider] = React.useState<AiProviderId>("anthropic");
@@ -254,17 +293,19 @@ export function SettingsClient() {
 
   const loadSettings = React.useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch("/api/settings", { cache: "no-store" });
-      const json = (await res.json()) as SettingsPayload & { error?: string };
-      if (!res.ok) {
-        toast.error(json.error ?? "Unable to load settings.");
-        return;
-      }
+      const json = await studioFetch<SettingsPayload>(
+        "/api/settings",
+        { cache: "no-store" },
+        "load studio settings",
+      );
       setData(json);
       hydrateForms(json);
-    } catch {
-      toast.error("Unable to load settings.");
+    } catch (err) {
+      const message = formatFriendlyError(err, "load studio settings");
+      setLoadError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -273,6 +314,95 @@ export function SettingsClient() {
   React.useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  // Debounce SES identities search
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setIdentitiesQuery((prev) => {
+        if (prev !== identitiesSearchInput) {
+          setIdentitiesPage(1);
+        }
+        return identitiesSearchInput;
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [identitiesSearchInput]);
+
+  const identitiesSortBy: IdentitySortField =
+    (identitiesSorting[0]?.id as IdentitySortField | undefined) ?? "identityName";
+  const identitiesSortDir = identitiesSorting[0]?.desc ? "desc" : "asc";
+
+  const loadIdentities = React.useCallback(async () => {
+    if (!data?.awsConfigured) return;
+
+    identitiesAbortRef.current?.abort();
+    const controller = new AbortController();
+    identitiesAbortRef.current = controller;
+
+    if (hasIdentitiesRef.current) {
+      setIdentitiesFetching(true);
+    } else {
+      setIdentitiesLoading(true);
+    }
+    setIdentitiesError(null);
+
+    try {
+      const params = new URLSearchParams({
+        page: String(identitiesPage),
+        pageSize: String(identitiesPageSize),
+        status: identitiesStatus,
+        sortBy: identitiesSortBy,
+        sortDir: identitiesSortDir,
+      });
+      if (identitiesQuery.trim()) {
+        params.set("q", identitiesQuery.trim());
+      }
+
+      const json = await studioFetch<SesIdentitiesPageResponse>(
+        `/api/settings/identities?${params.toString()}`,
+        { cache: "no-store", signal: controller.signal },
+        "load SES email identities",
+      );
+      hasIdentitiesRef.current = true;
+      setIdentitiesData(json);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      const message = formatFriendlyError(err, "load SES email identities");
+      setIdentitiesError(message);
+    } finally {
+      if (identitiesAbortRef.current === controller) {
+        setIdentitiesLoading(false);
+        setIdentitiesFetching(false);
+      }
+    }
+  }, [
+    data?.awsConfigured,
+    identitiesPage,
+    identitiesPageSize,
+    identitiesStatus,
+    identitiesSortBy,
+    identitiesSortDir,
+    identitiesQuery,
+  ]);
+
+  React.useEffect(() => {
+    if (data?.awsConfigured) {
+      void loadIdentities();
+    }
+    return () => {
+      identitiesAbortRef.current?.abort();
+    };
+  }, [data?.awsConfigured, loadIdentities]);
+
+  const handleIdentitiesSortingChange: OnChangeFn<SortingState> = React.useCallback((updater) => {
+    setIdentitiesSorting((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      return next.length > 0 ? next : [{ id: "identityName", desc: false }];
+    });
+    setIdentitiesPage(1);
+  }, []);
 
   const handleSelectProvider = (nextId: AiProviderId) => {
     setAiProvider(nextId);
@@ -289,25 +419,25 @@ export function SettingsClient() {
 
   const handleTestAws = async () => {
     setTestingAws(true);
+    const toastId = toast.loading("Testing AWS & SES connection…");
     try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "test_connection", target: "aws" }),
-      });
-      const json = (await res.json()) as {
+      const json = await studioFetch<{
         ok: boolean;
         message?: string;
         whoami?: CallerIdentityInfo | null;
         stack?: StackStatusInfo | null;
-        ses?: SesStatusInfo | null;
+        ses?: SesAccountSummary | null;
         errors?: Record<string, string>;
-      };
-      if (json.ok) {
-        toast.success(json.message ?? "AWS connection succeeded.");
-      } else {
-        toast.error(json.message ?? "AWS connection test failed.");
-      }
+      }>(
+        "/api/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "test_connection", target: "aws" }),
+        },
+        "test AWS connection",
+      );
+
       setData((prev) =>
         prev
           ? {
@@ -319,8 +449,15 @@ export function SettingsClient() {
             }
           : prev,
       );
-    } catch {
-      toast.error("Network error testing AWS connection.");
+
+      if (json.ok) {
+        toast.success(json.message ?? "AWS connection succeeded.", { id: toastId });
+        void loadIdentities();
+      } else {
+        toast.error(json.message ?? "AWS connection test failed.", { id: toastId });
+      }
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "test AWS connection"), { id: toastId });
     } finally {
       setTestingAws(false);
     }
@@ -329,36 +466,43 @@ export function SettingsClient() {
   const handleTestAi = async () => {
     setTestingAi(true);
     setAiTestMessage(null);
+    const toastId = toast.loading("Validating AI provider adapter…");
     try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "test_connection",
-          target: "ai",
-          aiOverrides: {
-            provider: aiProvider,
-            model: resolvedModel || undefined,
-            ...(aiApiKeyInput.trim() ? { apiKey: aiApiKeyInput.trim() } : {}),
-            ...(aiBaseUrl.trim() ? { baseUrl: aiBaseUrl.trim() } : {}),
-            ...(aiProvider === "bedrock" && aiBedrockRegion.trim()
-              ? { awsRegion: aiBedrockRegion.trim() }
-              : {}),
-          },
-        }),
-      });
-      const json = (await res.json()) as { ok: boolean; message?: string };
+      const json = await studioFetch<{ ok: boolean; message?: string }>(
+        "/api/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "test_connection",
+            target: "ai",
+            aiOverrides: {
+              provider: aiProvider,
+              model: resolvedModel || undefined,
+              ...(aiApiKeyInput.trim() ? { apiKey: aiApiKeyInput.trim() } : {}),
+              ...(aiBaseUrl.trim() ? { baseUrl: aiBaseUrl.trim() } : {}),
+              ...(aiProvider === "bedrock" && aiBedrockRegion.trim()
+                ? { awsRegion: aiBedrockRegion.trim() }
+                : {}),
+            },
+          }),
+        },
+        "validate AI adapter",
+      );
+
       setAiTestMessage({
         ok: Boolean(json.ok),
         text: json.message ?? (json.ok ? "Adapter configuration is valid." : "Validation failed."),
       });
       if (json.ok) {
-        toast.success(json.message ?? "AI adapter validated.");
+        toast.success(json.message ?? "AI adapter validated.", { id: toastId });
       } else {
-        toast.error(json.message ?? "AI adapter validation failed.");
+        toast.error(json.message ?? "AI adapter validation failed.", { id: toastId });
       }
-    } catch {
-      toast.error("Network error validating AI adapter.");
+    } catch (err) {
+      const message = formatFriendlyError(err, "validate AI adapter");
+      setAiTestMessage({ ok: false, text: message });
+      toast.error(message, { id: toastId });
     } finally {
       setTestingAi(false);
     }
@@ -391,25 +535,22 @@ export function SettingsClient() {
     }
 
     setSavingAi(true);
+    const toastId = toast.loading("Saving AI provider settings…");
     try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update_env", env: updates }),
-      });
-      const json = (await res.json()) as SettingsPayload & {
-        ok?: boolean;
-        error?: string;
-      };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to save AI provider settings.");
-        return;
-      }
+      const json = await studioFetch<SettingsPayload & { ok?: boolean }>(
+        "/api/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "update_env", env: updates }),
+        },
+        "save AI provider settings",
+      );
       setData(json);
       hydrateForms(json);
-      toast.success("AI provider settings saved to .env.");
-    } catch {
-      toast.error("Network error saving AI settings.");
+      toast.success("AI provider settings saved to .env.", { id: toastId });
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "save AI provider settings"), { id: toastId });
     } finally {
       setSavingAi(false);
     }
@@ -419,36 +560,33 @@ export function SettingsClient() {
     event.preventDefault();
     if (!brandDraft) return;
     setSavingBrand(true);
+    const toastId = toast.loading("Saving brand kit defaults…");
     try {
       const cleanedLinks = (brandDraft.footerLinks ?? []).filter(
         (l) => l.label.trim() && l.href.trim(),
       );
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_brand_theme",
-          brandTheme: {
-            ...brandDraft,
-            footerLinks: cleanedLinks,
-          },
-        }),
-      });
-      const json = (await res.json()) as {
-        brandTheme?: EmailBrandTheme;
-        error?: string;
-      };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to save brand kit.");
-        return;
-      }
+      const json = await studioFetch<{ brandTheme?: EmailBrandTheme }>(
+        "/api/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_brand_theme",
+            brandTheme: {
+              ...brandDraft,
+              footerLinks: cleanedLinks,
+            },
+          }),
+        },
+        "save brand kit",
+      );
       if (json.brandTheme) {
         setBrandDraft(json.brandTheme);
         setData((prev) => (prev ? { ...prev, brandTheme: json.brandTheme! } : prev));
       }
-      toast.success("Brand kit defaults saved to DynamoDB.");
-    } catch {
-      toast.error("Network error saving brand kit.");
+      toast.success("Brand kit defaults saved.", { id: toastId });
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "save brand kit"), { id: toastId });
     } finally {
       setSavingBrand(false);
     }
@@ -458,22 +596,22 @@ export function SettingsClient() {
     event.preventDefault();
     if (data?.mode !== "local") return;
     setSavingEnv(true);
+    const toastId = toast.loading("Saving environment configuration…");
     try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update_env", env: envDraft }),
-      });
-      const json = (await res.json()) as SettingsPayload & { error?: string };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to update .env file.");
-        return;
-      }
+      const json = await studioFetch<SettingsPayload>(
+        "/api/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "update_env", env: envDraft }),
+        },
+        "save environment configuration",
+      );
       setData(json);
       hydrateForms(json);
-      toast.success("Updated .env configuration.");
-    } catch {
-      toast.error("Network error saving .env.");
+      toast.success("Updated .env configuration.", { id: toastId });
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "save environment configuration"), { id: toastId });
     } finally {
       setSavingEnv(false);
     }
@@ -487,6 +625,53 @@ export function SettingsClient() {
       toast.error("Unable to copy to clipboard.");
     }
   };
+
+  const identityColumns = React.useMemo<DataTableColumnDef<SesIdentitySummary>[]>(
+    () => [
+      {
+        id: "identityName",
+        accessorKey: "identityName",
+        header: "Identity",
+        enableSorting: true,
+        cell: ({ row }) => (
+          <span className="font-medium text-content-primary">{row.original.identityName}</span>
+        ),
+      },
+      {
+        id: "identityType",
+        accessorKey: "identityType",
+        header: "Type",
+        enableSorting: true,
+        cell: ({ row }) => (
+          <span className="text-xs text-content-secondary">
+            {row.original.identityType === "DOMAIN" ? "Domain" : "Email address"}
+          </span>
+        ),
+      },
+      {
+        id: "verificationStatus",
+        accessorKey: "verificationStatus",
+        header: "Verification",
+        enableSorting: true,
+        cell: ({ row }) => {
+          const badge = formatVerificationStatus(row.original.verificationStatus);
+          return <Badge tone={badge.tone}>{badge.label}</Badge>;
+        },
+      },
+      {
+        id: "sendingEnabled",
+        accessorKey: "sendingEnabled",
+        header: "Sending",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Badge tone={row.original.sendingEnabled ? "success" : "neutral"}>
+            {row.original.sendingEnabled ? "Enabled" : "Disabled"}
+          </Badge>
+        ),
+      },
+    ],
+    [],
+  );
 
   const activeProviderMeta = data?.aiProviders.find((p) => p.id === aiProvider);
   const providerKeyName = getApiKeyEnvVarForProvider(aiProvider);
@@ -509,35 +694,64 @@ export function SettingsClient() {
     return lines.join("\n");
   }, [aiProvider, resolvedModel, aiBedrockRegion, aiBaseUrl, providerKeyName]);
 
+  const totalIdentitiesCount = identitiesData
+    ? identitiesData.verifiedCount + identitiesData.pendingCount + identitiesData.failedCount
+    : 0;
+
+  const statusFilterPills: Array<{
+    value: IdentityStatusFilter;
+    label: string;
+    count: number;
+  }> = [
+    { value: "all", label: "All", count: totalIdentitiesCount },
+    { value: "verified", label: "Verified", count: identitiesData?.verifiedCount ?? 0 },
+    { value: "pending", label: "Pending", count: identitiesData?.pendingCount ?? 0 },
+    { value: "failed", label: "Failed", count: identitiesData?.failedCount ?? 0 },
+  ];
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Settings"
-        description="Configure your AWS and SES connection, AI provider adapters, brand kit defaults, and environment variables."
-        action={
-          data && (
+        info="Manage your AWS and SES connection, AI provider adapters, brand kit defaults, and workspace environment."
+        badge={
+          data ? (
             <Badge tone={data.mode === "local" ? "accent" : "neutral"}>
               {data.mode === "local" ? "Local mode" : "Cloud mode"}
             </Badge>
-          )
+          ) : undefined
         }
       />
 
-      {loading || !data ? (
-        <div className="grid grid-cols-1 gap-8 md:grid-cols-[220px_1fr]">
-          <div className="flex flex-col gap-2">
+      {loading && !data ? (
+        <div
+          className="grid grid-cols-1 gap-8 md:grid-cols-[200px_1fr]"
+          aria-busy="true"
+          aria-label="Loading settings"
+        >
+          <div className="flex flex-col gap-1.5">
             {Array.from({ length: 4 }).map((_, idx) => (
-              <Skeleton key={idx} className="h-11 w-full" />
+              <Skeleton key={idx} className="h-9 w-full rounded-lg" />
             ))}
           </div>
           <div className="flex flex-col gap-4">
-            <Skeleton className="h-24 w-full" />
-            <Skeleton className="h-44 w-full" />
+            <Skeleton className="h-32 w-full rounded-xl" />
+            <Skeleton className="h-44 w-full rounded-xl" />
           </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-8 md:grid-cols-[220px_1fr]">
-          {/* Grouped section navigation */}
+      ) : !data && loadError ? (
+        <EmptyState
+          title="Unable to load settings"
+          description={loadError}
+          action={
+            <Button variant="primary" loading={loading} onClick={() => void loadSettings()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : data ? (
+        <div className="grid grid-cols-1 gap-8 md:grid-cols-[200px_1fr]">
+          {/* Clean single-line sidebar navigation */}
           <nav aria-label="Settings sections" className="min-w-0">
             <ul
               role="list"
@@ -553,7 +767,7 @@ export function SettingsClient() {
                       onClick={() => setSection(item.id)}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left select-none",
+                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors select-none",
                         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                         active
                           ? "bg-surface-hover text-content-primary"
@@ -567,12 +781,7 @@ export function SettingsClient() {
                         )}
                         aria-hidden={true}
                       />
-                      <span className="flex min-w-0 flex-col">
-                        <span className="text-sm font-medium">{item.label}</span>
-                        <span className="hidden text-xs text-content-tertiary md:block">
-                          {item.description}
-                        </span>
-                      </span>
+                      <span className="truncate">{item.label}</span>
                     </button>
                   </li>
                 );
@@ -585,14 +794,15 @@ export function SettingsClient() {
             {/* 1. AWS & SES Connection */}
             {section === "aws" && (
               <section className="flex flex-col gap-6">
-                <div className="flex flex-wrap items-start justify-between gap-4 pb-4 hairline-b">
-                  <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 hairline-b">
+                  <div className="flex items-center gap-1.5">
                     <h2 className="text-lg font-semibold tracking-tight text-content-primary">
-                      AWS & SES connection
+                      AWS &amp; SES connection
                     </h2>
-                    <p className="text-sm text-content-secondary">
-                      Verify STS identity, CloudFormation stack health, and SES sending capacity.
-                    </p>
+                    <InfoTooltip
+                      content="Verify STS identity, CloudFormation stack health, SES sending capacity, and verified identities."
+                      label="About AWS and SES connection"
+                    />
                   </div>
                   <Button
                     variant="primary"
@@ -610,105 +820,108 @@ export function SettingsClient() {
                 {!data.awsConfigured && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-border-subtle bg-warning-soft px-4 py-3.5 text-sm text-warning"
+                    className="rounded-xl bg-warning-soft/80 px-4 py-3.5 text-sm text-warning"
                   >
-                    Missing required stack variables:{" "}
-                    <span className="font-mono">{data.missing.join(", ")}</span>. Configure them in
+                    Missing required stack variables: {data.missing.join(", ")}. Configure them in
                     the Environment section.
                   </div>
                 )}
 
-                {/* Identity & Stack summary */}
-                <dl className="grid grid-cols-1 gap-4 rounded-xl border border-border-subtle bg-surface-sunken p-4 sm:grid-cols-2">
-                  <div>
-                    <dt className="text-xs font-medium text-content-tertiary">Studio mode</dt>
-                    <dd className="mt-1 flex items-center gap-2">
-                      <Badge tone={data.mode === "local" ? "accent" : "neutral"}>
-                        {data.mode === "local" ? "Local" : "Cloud"}
-                      </Badge>
-                      {data.projectDir && (
-                        <span
-                          title={data.projectDir}
-                          className="truncate font-mono text-xs text-content-secondary"
-                        >
-                          {data.projectDir}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-xs font-medium text-content-tertiary">
-                      AWS caller identity
-                    </dt>
-                    <dd className="mt-1 flex flex-col gap-0.5">
-                      {data.whoami ? (
-                        <>
-                          <span className="font-mono text-xs text-content-primary tabular-nums">
-                            {data.whoami.account} ({data.whoami.region})
-                          </span>
-                          <span
-                            title={data.whoami.arn}
-                            className="truncate font-mono text-xs text-content-tertiary"
-                          >
-                            {data.whoami.arn}
-                          </span>
-                        </>
-                      ) : (
-                        <span className="text-xs text-content-tertiary">
-                          {data.awsErrors.whoami ?? "Not verified yet"}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-xs font-medium text-content-tertiary">
-                      CloudFormation stack
-                    </dt>
-                    <dd className="mt-1 flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs text-content-primary">
-                        {data.stack?.stackName || data.config.stackName || "—"}
-                      </span>
-                      {data.stack ? (
-                        <Badge
-                          tone={
-                            data.stack.status.includes("COMPLETE") &&
-                            !data.stack.status.includes("ROLLBACK")
-                              ? "success"
-                              : "warning"
-                          }
-                        >
-                          {data.stack.status}
+                {/* Borderless recessed well + crisp hairline description list */}
+                <div className="rounded-xl bg-surface-sunken/75 p-5">
+                  <dl className="divide-y divide-border-subtle">
+                    <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="text-xs font-medium text-content-tertiary">Studio mode</dt>
+                      <dd className="flex min-w-0 items-center gap-2">
+                        <Badge tone={data.mode === "local" ? "accent" : "neutral"}>
+                          {data.mode === "local" ? "Local" : "Cloud"}
                         </Badge>
-                      ) : (
-                        data.awsErrors.stack && (
-                          <span className="text-xs text-danger">{data.awsErrors.stack}</span>
-                        )
-                      )}
-                    </dd>
-                  </div>
+                        {data.projectDir && (
+                          <span
+                            title={data.projectDir}
+                            className="truncate text-xs text-content-secondary"
+                          >
+                            {data.projectDir}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
 
-                  <div>
-                    <dt className="text-xs font-medium text-content-tertiary">SES sending mode</dt>
-                    <dd className="mt-1 flex flex-wrap items-center gap-2">
-                      {data.ses ? (
-                        <>
-                          <Badge tone={data.ses.productionAccessEnabled ? "success" : "warning"}>
-                            {data.ses.productionAccessEnabled ? "Production" : "Sandbox"}
-                          </Badge>
-                          <Badge tone={data.ses.sendingEnabled ? "neutral" : "danger"}>
-                            {data.ses.sendingEnabled ? "Sending enabled" : "Sending paused"}
-                          </Badge>
-                        </>
-                      ) : (
-                        <span className="text-xs text-content-tertiary">
-                          {data.awsErrors.ses ?? "Unavailable"}
+                    <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="text-xs font-medium text-content-tertiary">
+                        AWS caller identity
+                      </dt>
+                      <dd className="flex min-w-0 flex-col gap-0.5 sm:items-end">
+                        {data.whoami ? (
+                          <>
+                            <span className="text-xs font-medium text-content-primary tabular-nums">
+                              {data.whoami.account} ({data.whoami.region})
+                            </span>
+                            <span
+                              title={data.whoami.arn}
+                              className="max-w-md truncate text-xs text-content-tertiary"
+                            >
+                              {data.whoami.arn}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-xs text-content-tertiary">
+                            {data.awsErrors.whoami ?? "Not verified yet"}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+
+                    <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="text-xs font-medium text-content-tertiary">
+                        CloudFormation stack
+                      </dt>
+                      <dd className="flex flex-wrap items-center gap-2 sm:justify-end">
+                        <span className="text-xs font-medium text-content-primary">
+                          {data.stack?.stackName || data.config.stackName || "—"}
                         </span>
-                      )}
-                    </dd>
-                  </div>
-                </dl>
+                        {data.stack ? (
+                          <Badge
+                            tone={
+                              data.stack.status.includes("COMPLETE") &&
+                              !data.stack.status.includes("ROLLBACK")
+                                ? "success"
+                                : "warning"
+                            }
+                          >
+                            {data.stack.status}
+                          </Badge>
+                        ) : (
+                          data.awsErrors.stack && (
+                            <span className="text-xs text-danger">{data.awsErrors.stack}</span>
+                          )
+                        )}
+                      </dd>
+                    </div>
+
+                    <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="text-xs font-medium text-content-tertiary">
+                        SES sending mode
+                      </dt>
+                      <dd className="flex flex-wrap items-center gap-2 sm:justify-end">
+                        {data.ses ? (
+                          <>
+                            <Badge tone={data.ses.productionAccessEnabled ? "success" : "warning"}>
+                              {data.ses.productionAccessEnabled ? "Production" : "Sandbox"}
+                            </Badge>
+                            <Badge tone={data.ses.sendingEnabled ? "neutral" : "danger"}>
+                              {data.ses.sendingEnabled ? "Sending enabled" : "Sending paused"}
+                            </Badge>
+                          </>
+                        ) : (
+                          <span className="text-xs text-content-tertiary">
+                            {data.awsErrors.ses ?? "Unavailable"}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
 
                 {/* SES Quota StatStrip */}
                 {data.ses && (
@@ -728,21 +941,24 @@ export function SettingsClient() {
                       },
                       {
                         label: "Verified identities",
-                        value: formatNumber(
-                          data.ses.identities.filter((i) => i.verificationStatus === "SUCCESS")
-                            .length,
-                        ),
+                        value: identitiesData ? formatNumber(identitiesData.verifiedCount) : "—",
                       },
                     ]}
                   />
                 )}
 
-                {/* Verified SES Identities Table */}
+                {/* Server-driven SES Email Identities DataTable */}
                 <div className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-medium text-content-primary">
-                      SES email identities
-                    </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-sm font-semibold text-content-primary">
+                        SES email identities
+                      </h3>
+                      <InfoTooltip
+                        content={`Verified sender domains and email addresses in ${data.config.region}.`}
+                        label="About SES email identities"
+                      />
+                    </div>
                     {data.stack?.lastUpdatedTime && (
                       <span className="text-xs text-content-tertiary tabular-nums">
                         Stack updated {formatDateTime(data.stack.lastUpdatedTime)}
@@ -750,56 +966,124 @@ export function SettingsClient() {
                     )}
                   </div>
 
-                  {!data.ses || data.ses.identities.length === 0 ? (
-                    <p className="rounded-lg border border-border-subtle bg-surface-sunken px-4 py-3 text-sm text-content-secondary">
-                      No SES identities found in {data.config.region}. Verify a domain or email
-                      address in the AWS SES console.
-                    </p>
+                  {!data.awsConfigured ? (
+                    <div className="rounded-xl bg-surface-sunken/75 px-4 py-4 text-sm text-content-secondary">
+                      Configure your AWS stack in the Environment section to inspect SES identities.
+                    </div>
+                  ) : identitiesError && !identitiesData ? (
+                    <EmptyState
+                      title="Unable to load SES identities"
+                      description={identitiesError}
+                      action={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={identitiesLoading}
+                          onClick={() => void loadIdentities()}
+                        >
+                          Try again
+                        </Button>
+                      }
+                    />
                   ) : (
-                    <TableContainer>
-                      <Table>
-                        <TableHead>
-                          <TableRow>
-                            <TableHeaderCell>Identity</TableHeaderCell>
-                            <TableHeaderCell>Type</TableHeaderCell>
-                            <TableHeaderCell>Verification</TableHeaderCell>
-                            <TableHeaderCell>Sending</TableHeaderCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {data.ses.identities.map((ident) => (
-                            <TableRow key={ident.identityName}>
-                              <TableCell className="font-mono text-xs text-content-primary">
-                                {ident.identityName}
-                              </TableCell>
-                              <TableCell className="text-xs text-content-secondary">
-                                {ident.identityType === "DOMAIN" ? "Domain" : "Email address"}
-                              </TableCell>
-                              <TableCell>
-                                <Badge
-                                  tone={
-                                    ident.verificationStatus === "SUCCESS"
-                                      ? "success"
-                                      : ident.verificationStatus === "PENDING"
-                                        ? "warning"
-                                        : "danger"
-                                  }
-                                >
-                                  {ident.verificationStatus === "SUCCESS"
-                                    ? "Verified"
-                                    : ident.verificationStatus}
-                                </Badge>
-                              </TableCell>
-                              <TableCell>
-                                <Badge tone={ident.sendingEnabled ? "success" : "neutral"}>
-                                  {ident.sendingEnabled ? "Enabled" : "Disabled"}
-                                </Badge>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
+                    <DataTable
+                      columns={identityColumns}
+                      data={identitiesData?.items ?? []}
+                      isLoading={identitiesLoading}
+                      isFetching={identitiesFetching}
+                      skeletonRows={6}
+                      searchValue={identitiesSearchInput}
+                      onSearchChange={setIdentitiesSearchInput}
+                      searchPlaceholder="Search domains or email addresses…"
+                      enableSearchShortcut={true}
+                      filters={
+                        <div
+                          role="group"
+                          aria-label="Filter identities by status"
+                          className="flex flex-wrap items-center gap-1"
+                        >
+                          {statusFilterPills.map((pill) => {
+                            const active = identitiesStatus === pill.value;
+                            return (
+                              <button
+                                key={pill.value}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => {
+                                  setIdentitiesStatus(pill.value);
+                                  setIdentitiesPage(1);
+                                }}
+                                className={cn(
+                                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors tabular-nums",
+                                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                                  active
+                                    ? "bg-primary text-primary-foreground"
+                                    : "bg-surface-sunken text-content-secondary hover:bg-surface-hover hover:text-content-primary",
+                                )}
+                              >
+                                <span>{pill.label}</span>
+                                {identitiesData && (
+                                  <span
+                                    className={cn(
+                                      "text-[11px]",
+                                      active ? "opacity-80" : "text-content-tertiary",
+                                    )}
+                                  >
+                                    {formatNumber(pill.count)}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      }
+                      sorting={identitiesSorting}
+                      onSortingChange={handleIdentitiesSortingChange}
+                      getRowId={(row) => `${row.identityType}:${row.identityName}`}
+                      ariaLabel="SES email identities"
+                      pagination={{
+                        mode: "offset",
+                        page: identitiesData?.page ?? identitiesPage,
+                        pageSize: identitiesData?.pageSize ?? identitiesPageSize,
+                        total: identitiesData?.total ?? 0,
+                        onPageChange: setIdentitiesPage,
+                        onPageSizeChange: (size) => {
+                          setIdentitiesPageSize(size);
+                          setIdentitiesPage(1);
+                        },
+                        pageSizeOptions: [15, 25, 50],
+                      }}
+                      emptyState={
+                        <EmptyState
+                          title={
+                            identitiesQuery.trim() || identitiesStatus !== "all"
+                              ? "No matching SES identities"
+                              : `No SES identities in ${data.config.region}`
+                          }
+                          description={
+                            identitiesQuery.trim() || identitiesStatus !== "all"
+                              ? "Try clearing your search or choosing another verification filter."
+                              : "Verify a domain or email address in the AWS SES console to start sending."
+                          }
+                          action={
+                            identitiesQuery.trim() || identitiesStatus !== "all" ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => {
+                                  setIdentitiesSearchInput("");
+                                  setIdentitiesQuery("");
+                                  setIdentitiesStatus("all");
+                                  setIdentitiesPage(1);
+                                }}
+                              >
+                                Reset filters
+                              </Button>
+                            ) : undefined
+                          }
+                        />
+                      }
+                    />
                   )}
                 </div>
               </section>
@@ -808,15 +1092,15 @@ export function SettingsClient() {
             {/* 2. AI Provider Adapters */}
             {section === "ai" && (
               <section className="flex flex-col gap-6">
-                <div className="flex flex-wrap items-start justify-between gap-4 pb-4 hairline-b">
-                  <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 hairline-b">
+                  <div className="flex items-center gap-1.5">
                     <h2 className="text-lg font-semibold tracking-tight text-content-primary">
                       AI provider adapters
                     </h2>
-                    <p className="text-sm text-content-secondary">
-                      Choose which LLM adapter powers Email Studio generation. Mailshot uses a Ports
-                      & Adapters registry so you can switch providers without code changes.
-                    </p>
+                    <InfoTooltip
+                      content="Choose which LLM adapter powers Email Studio generation. Switch providers anytime without changing code."
+                      label="About AI provider adapters"
+                    />
                   </div>
                   <Badge tone={data.aiValidation.valid ? "success" : "warning"}>
                     {data.aiValidation.valid
@@ -825,7 +1109,7 @@ export function SettingsClient() {
                   </Badge>
                 </div>
 
-                {/* 5 Provider Adapter Cards */}
+                {/* Soft borderless sunken tiles; elevate ONLY the active/selected adapter */}
                 <div
                   role="radiogroup"
                   aria-label="AI provider"
@@ -841,10 +1125,11 @@ export function SettingsClient() {
                         aria-checked={selected}
                         onClick={() => handleSelectProvider(provider.id)}
                         className={cn(
-                          "flex cursor-pointer flex-col gap-1.5 rounded-xl border p-4 text-left",
+                          "flex cursor-pointer flex-col gap-1.5 rounded-xl p-3.5 text-left transition-[background-color,box-shadow] duration-150 ease-out",
+                          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                           selected
-                            ? "border-accent bg-accent-soft/45"
-                            : "border-border-subtle bg-surface-page hover:border-border-strong hover:bg-surface-hover/50",
+                            ? "bg-surface-raised shadow-raised ring-1 ring-accent/40"
+                            : "bg-surface-sunken/80 hover:bg-surface-hover/80",
                         )}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -860,7 +1145,7 @@ export function SettingsClient() {
                         <p className="text-xs text-pretty text-content-secondary">
                           {provider.description}
                         </p>
-                        <p className="mt-0.5 font-mono text-[0.6875rem] text-content-tertiary">
+                        <p className="mt-0.5 text-xs text-content-tertiary">
                           Default: {provider.defaultModel}
                         </p>
                       </button>
@@ -913,14 +1198,13 @@ export function SettingsClient() {
                           setCustomModel(e.target.value);
                         }}
                         placeholder={activeProviderMeta?.defaultModel ?? ""}
-                        className="font-mono"
                       />
                     </div>
                   </div>
 
-                  {/* Provider-specific credential fields */}
+                  {/* Provider-specific credential fields in borderless recessed well */}
                   {aiProvider === "bedrock" ? (
-                    <div className="grid grid-cols-1 gap-4 rounded-xl border border-border-subtle bg-surface-sunken p-4 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-sunken/75 p-4 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5">
                         <Label htmlFor="ai-bedrock-region" required>
                           AWS Bedrock region
@@ -930,7 +1214,6 @@ export function SettingsClient() {
                           value={aiBedrockRegion}
                           onChange={(e) => setAiBedrockRegion(e.target.value)}
                           placeholder="us-east-1"
-                          className="font-mono"
                         />
                       </div>
                       <div className="flex flex-col gap-1.5">
@@ -941,7 +1224,6 @@ export function SettingsClient() {
                           id="ai-bedrock-profile"
                           value={data.config.awsProfile || "Default credential chain"}
                           disabled
-                          className="font-mono"
                         />
                       </div>
                       <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -966,7 +1248,7 @@ export function SettingsClient() {
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 gap-4 rounded-xl border border-border-subtle bg-surface-sunken p-4 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-sunken/75 p-4 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5 sm:col-span-2">
                         <Label
                           htmlFor="ai-api-key"
@@ -1012,7 +1294,6 @@ export function SettingsClient() {
                             value={aiBaseUrl}
                             onChange={(e) => setAiBaseUrl(e.target.value)}
                             placeholder="https://ai-gateway.vercel.sh/v1"
-                            className="font-mono"
                           />
                         </div>
                       )}
@@ -1034,16 +1315,16 @@ export function SettingsClient() {
                   )}
 
                   {data.mode === "cloud" ? (
-                    <div className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-sunken p-4">
+                    <div className="flex flex-col gap-3 rounded-xl bg-surface-sunken/75 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-col gap-0.5">
+                        <div className="flex items-center gap-1.5">
                           <p className="text-sm font-medium text-content-primary">
-                            Vercel / Cloud environment variables
+                            Cloud environment variables
                           </p>
-                          <p className="text-xs text-content-secondary">
-                            In Cloud mode, add these variables in your project settings and
-                            redeploy.
-                          </p>
+                          <InfoTooltip
+                            content="In Cloud mode, add these variables in your hosting provider settings and redeploy."
+                            label="About cloud environment variables"
+                          />
                         </div>
                         <Button
                           variant="secondary"
@@ -1057,7 +1338,7 @@ export function SettingsClient() {
                           Copy env vars
                         </Button>
                       </div>
-                      <pre className="overflow-x-auto rounded-lg bg-surface-page p-3 font-mono text-xs text-content-primary ring-1 ring-inset ring-border-subtle">
+                      <pre className="overflow-x-auto rounded-lg bg-surface-page p-3 font-mono text-xs text-content-primary">
                         {cloudAiEnvSnippet}
                       </pre>
                       <div className="flex justify-end">
@@ -1091,28 +1372,27 @@ export function SettingsClient() {
             {/* 3. Brand Kit Defaults */}
             {section === "brand" && brandDraft && (
               <section className="flex flex-col gap-6">
-                <div className="flex flex-col gap-1 pb-4 hairline-b">
+                <div className="flex items-center gap-1.5 pb-4 hairline-b">
                   <h2 className="text-lg font-semibold tracking-tight text-content-primary">
                     Brand kit defaults
                   </h2>
-                  <p className="text-sm text-content-secondary">
-                    Default company identity, accent color, border radius, and compliance footer
-                    applied to Email Studio templates. Stored in DynamoDB so local and cloud Studio
-                    stay in sync.
-                  </p>
+                  <InfoTooltip
+                    content="Default company identity, accent color, border radius, and compliance footer applied to Email Studio templates. Stored in DynamoDB so local and cloud Studio stay in sync."
+                    label="About brand kit defaults"
+                  />
                 </div>
 
                 {!data.awsConfigured && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-border-subtle bg-warning-soft px-4 py-3 text-sm text-warning"
+                    className="rounded-xl bg-warning-soft/80 px-4 py-3 text-sm text-warning"
                   >
                     Connect your AWS stack first to persist Brand Kit changes to DynamoDB.
                   </div>
                 )}
 
-                {/* Compact live email brand preview */}
-                <div className="overflow-hidden rounded-xl border border-border-subtle bg-surface-sunken p-4">
+                {/* Compact live email brand preview inside borderless recessed well */}
+                <div className="overflow-hidden rounded-xl bg-surface-sunken/75 p-5">
                   <div
                     className="mx-auto max-w-md border p-5"
                     style={{
@@ -1201,7 +1481,7 @@ export function SettingsClient() {
                           value={
                             /^#[0-9a-fA-F]{6}$/.test(brandDraft.accentColor)
                               ? brandDraft.accentColor
-                              : "#d95d16"
+                              : "#18181b"
                           }
                           onChange={(e) =>
                             setBrandDraft((prev) =>
@@ -1219,7 +1499,6 @@ export function SettingsClient() {
                                 prev ? { ...prev, accentColor: e.target.value } : prev,
                               )
                             }
-                            className="font-mono"
                             required
                           />
                         </div>
@@ -1349,7 +1628,6 @@ export function SettingsClient() {
                                   })
                                 }
                                 placeholder="https://example.com/privacy"
-                                className="font-mono"
                               />
                             </div>
                             <Button
@@ -1393,22 +1671,21 @@ export function SettingsClient() {
             {/* 4. Environment (.env) */}
             {section === "env" && (
               <section className="flex flex-col gap-6">
-                <div className="flex flex-wrap items-start justify-between gap-4 pb-4 hairline-b">
-                  <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 hairline-b">
+                  <div className="flex items-center gap-1.5">
                     <h2 className="text-lg font-semibold tracking-tight text-content-primary">
-                      Environment (.env)
+                      Environment
                     </h2>
-                    <p className="text-sm text-content-secondary">
-                      {data.mode === "local"
-                        ? "Manage Mailshot stack variables written directly to your project's .env file."
-                        : "Read-only checklist of Mailshot stack environment variables configured in your cloud deployment."}
-                    </p>
+                    <InfoTooltip
+                      content={
+                        data.mode === "local"
+                          ? "Manage Mailshot stack variables written directly to your project's .env file."
+                          : "Read-only checklist of Mailshot stack environment variables configured in your cloud deployment."
+                      }
+                      label="About environment variables"
+                    />
                   </div>
-                  {data.projectDir && (
-                    <Badge tone="neutral" className="font-mono">
-                      .env
-                    </Badge>
-                  )}
+                  {data.projectDir && <Badge tone="neutral">.env</Badge>}
                 </div>
 
                 {data.mode === "local" ? (
@@ -1429,10 +1706,10 @@ export function SettingsClient() {
                               }))
                             }
                             placeholder={field.placeholder}
-                            className="font-mono"
                           />
                           <p className="text-xs text-content-tertiary">
-                            <code className="font-mono">{field.key}</code> — {field.hint}
+                            <span className="font-medium text-content-secondary">{field.key}</span>{" "}
+                            — {field.hint}
                           </p>
                         </div>
                       ))}
@@ -1462,7 +1739,7 @@ export function SettingsClient() {
                             <TableRow key={field.key}>
                               <TableCell>
                                 <div className="flex flex-col">
-                                  <span className="font-mono text-xs font-medium text-content-primary">
+                                  <span className="text-xs font-medium text-content-primary">
                                     {field.key}
                                   </span>
                                   <span className="text-xs text-content-tertiary">
@@ -1477,7 +1754,7 @@ export function SettingsClient() {
                                   {present ? "Configured" : field.required ? "Missing" : "Optional"}
                                 </Badge>
                               </TableCell>
-                              <TableCell className="font-mono text-xs text-content-secondary">
+                              <TableCell className="text-xs text-content-secondary">
                                 {value || "—"}
                               </TableCell>
                             </TableRow>
@@ -1491,7 +1768,7 @@ export function SettingsClient() {
             )}
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

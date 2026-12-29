@@ -83,7 +83,7 @@ function BranchStepList({
   onAddStep: (containerPath: string, step: SequenceStep) => void;
 }) {
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-sunken p-3">
+    <div className="flex flex-col gap-2 rounded-lg bg-surface-raised p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-content-secondary">{title}</span>
         {!readOnly && (
@@ -133,9 +133,9 @@ function BranchStepList({
                 <button
                   type="button"
                   onClick={() => onSelectPath(childPath)}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-raised px-2.5 py-1.5 text-left text-xs text-content-primary hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md bg-surface-sunken/70 px-2.5 py-1.5 text-left text-xs text-content-primary transition-colors hover:bg-surface-hover/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                 >
-                  <span className="truncate font-mono">{stepShortLabel(child)}</span>
+                  <span className="truncate">{stepShortLabel(child)}</span>
                   <Badge tone="neutral">{child.type}</Badge>
                 </button>
               </li>
@@ -202,19 +202,13 @@ function TriggerSenderInspector({
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
+      <div className="pb-3 hairline-b">
         <h2 className="text-sm font-semibold text-content-primary">Trigger & sender</h2>
-        <p className="mt-1 text-xs text-pretty text-content-secondary">
-          Configure the EventBridge entry event, subscriber mapping, sender identity, and
-          side-channel rules.
-        </p>
       </div>
 
       {/* Trigger */}
       <fieldset disabled={readOnly} className="flex flex-col gap-3">
-        <legend className="text-xs font-semibold tracking-wide text-content-tertiary uppercase">
-          Trigger
-        </legend>
+        <legend className="text-sm font-medium text-content-primary">Trigger</legend>
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="trigger-detail-type" required>
@@ -222,7 +216,6 @@ function TriggerSenderInspector({
           </Label>
           <Input
             id="trigger-detail-type"
-            className="font-mono"
             value={definition.trigger.detailType}
             placeholder="user.signed_up"
             onChange={(e) => updateTrigger({ detailType: e.target.value })}
@@ -235,7 +228,6 @@ function TriggerSenderInspector({
           </Label>
           <Input
             id="map-email"
-            className="font-mono"
             value={definition.trigger.subscriberMapping.email}
             placeholder="$.detail.email"
             onChange={(e) => updateMapping({ email: e.target.value })}
@@ -248,7 +240,6 @@ function TriggerSenderInspector({
           </Label>
           <Input
             id="map-first-name"
-            className="font-mono"
             value={definition.trigger.subscriberMapping.firstName}
             placeholder="$.detail.firstName"
             onChange={(e) => updateMapping({ firstName: e.target.value })}
@@ -261,7 +252,6 @@ function TriggerSenderInspector({
           </Label>
           <Input
             id="map-attributes"
-            className="font-mono"
             value={definition.trigger.subscriberMapping.attributes ?? ""}
             placeholder="$.detail"
             onChange={(e) =>
@@ -280,7 +270,7 @@ function TriggerSenderInspector({
             id="timeout-minutes"
             type="number"
             min={1}
-            className="font-mono tabular-nums"
+            className="tabular-nums"
             value={definition.timeoutMinutes}
             onChange={(e) => {
               const num = Number(e.target.value);
@@ -294,9 +284,7 @@ function TriggerSenderInspector({
 
       {/* Sender */}
       <fieldset disabled={readOnly} className="flex flex-col gap-3 pt-4 hairline-t">
-        <legend className="text-xs font-semibold tracking-wide text-content-tertiary uppercase">
-          Sender & compliance
-        </legend>
+        <legend className="text-sm font-medium text-content-primary">Sender & compliance</legend>
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="sender-from-name" required>
@@ -317,7 +305,6 @@ function TriggerSenderInspector({
           <Input
             id="sender-from-email"
             type="email"
-            className="font-mono"
             value={definition.sender.fromEmail}
             placeholder="hello@example.com"
             onChange={(e) => updateSender({ fromEmail: e.target.value })}
@@ -331,7 +318,6 @@ function TriggerSenderInspector({
           <Input
             id="sender-reply-to"
             type="email"
-            className="font-mono"
             value={definition.sender.replyToEmail ?? ""}
             placeholder="replies@example.com"
             onChange={(e) =>
@@ -409,7 +395,6 @@ function TriggerSenderInspector({
             <Input
               id="sender-forward-replies"
               type="email"
-              className="font-mono"
               value={definition.sender.forwardRepliesTo ?? ""}
               placeholder="founders@example.com"
               onChange={(e) =>
@@ -425,7 +410,7 @@ function TriggerSenderInspector({
       {/* Fire-and-forget event emails */}
       <div className="flex flex-col gap-3 pt-4 hairline-t">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold tracking-wide text-content-tertiary uppercase">
+          <span className="text-sm font-medium text-content-primary">
             Event emails ({events.length})
           </span>
           {!readOnly && (
@@ -451,10 +436,7 @@ function TriggerSenderInspector({
         </div>
 
         {events.map((ev, idx) => (
-          <div
-            key={idx}
-            className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-sunken p-3"
-          >
+          <div key={idx} className="flex flex-col gap-2 rounded-lg bg-surface-raised p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-content-secondary">Event #{idx + 1}</span>
               {!readOnly && (
@@ -471,7 +453,6 @@ function TriggerSenderInspector({
             </div>
             <Input
               disabled={readOnly}
-              className="font-mono"
               value={ev.detailType}
               placeholder="invoice.paid"
               aria-label="Event detailType"
@@ -485,7 +466,6 @@ function TriggerSenderInspector({
             />
             <Input
               disabled={readOnly}
-              className="font-mono"
               value={ev.templateKey}
               placeholder={`${definition.id}/receipt`}
               aria-label="Event templateKey"
@@ -517,7 +497,7 @@ function TriggerSenderInspector({
       {/* Exit events */}
       <div className="flex flex-col gap-3 pt-4 hairline-t">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold tracking-wide text-content-tertiary uppercase">
+          <span className="text-sm font-medium text-content-primary">
             Exit events ({exitOn.length})
           </span>
           {!readOnly && (
@@ -538,7 +518,6 @@ function TriggerSenderInspector({
             <div className="min-w-0 flex-1">
               <Input
                 disabled={readOnly}
-                className="font-mono"
                 value={ex.detailType}
                 placeholder="user.upgraded"
                 aria-label={`Exit event ${idx + 1} detailType`}
@@ -612,7 +591,7 @@ function SendStepInspector({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-sunken px-3 py-2.5">
+      <div className="flex items-center justify-between gap-3 rounded-lg bg-surface-raised px-3 py-2.5">
         <div>
           <p className="text-xs font-medium text-content-primary">A/B variant test</p>
           <p className="text-[11px] text-content-tertiary">
@@ -632,10 +611,7 @@ function SendStepInspector({
           {(step.variants ?? []).map((variant, idx) => {
             const letter = String.fromCharCode(65 + idx);
             return (
-              <div
-                key={idx}
-                className="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface-sunken p-3"
-              >
+              <div key={idx} className="flex flex-col gap-2.5 rounded-lg bg-surface-raised p-3">
                 <div className="flex items-center justify-between gap-2">
                   <Badge tone="accent">Variant {letter}</Badge>
                   <div className="flex items-center gap-1">
@@ -669,7 +645,6 @@ function SendStepInspector({
                   <Input
                     id={`variant-${idx}-key`}
                     disabled={readOnly}
-                    className="font-mono"
                     value={variant.templateKey}
                     onChange={(e) =>
                       updateVariants(
@@ -731,7 +706,6 @@ function SendStepInspector({
             <Input
               id="send-template-key"
               disabled={readOnly}
-              className="font-mono"
               value={step.templateKey ?? ""}
               placeholder={`${sequenceId}/welcome`}
               onChange={(e) =>
@@ -794,7 +768,7 @@ function WaitStepInspector({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="rounded-lg border border-border-subtle bg-surface-sunken px-3 py-2">
+      <div className="rounded-lg bg-surface-raised px-3 py-2">
         <p className="text-[11px] font-medium text-content-tertiary">Total delay</p>
         <p className="text-sm font-semibold text-content-primary tabular-nums">
           {humanizeWait(step)}
@@ -809,7 +783,7 @@ function WaitStepInspector({
             type="number"
             min={0}
             disabled={readOnly}
-            className="font-mono tabular-nums"
+            className="tabular-nums"
             value={step.days ?? ""}
             placeholder="0"
             onChange={(e) => onUpdate({ ...step, days: parseField(e.target.value) })}
@@ -822,7 +796,7 @@ function WaitStepInspector({
             type="number"
             min={0}
             disabled={readOnly}
-            className="font-mono tabular-nums"
+            className="tabular-nums"
             value={step.hours ?? ""}
             placeholder="0"
             onChange={(e) => onUpdate({ ...step, hours: parseField(e.target.value) })}
@@ -835,7 +809,7 @@ function WaitStepInspector({
             type="number"
             min={0}
             disabled={readOnly}
-            className="font-mono tabular-nums"
+            className="tabular-nums"
             value={step.minutes ?? ""}
             placeholder="0"
             onChange={(e) => onUpdate({ ...step, minutes: parseField(e.target.value) })}
@@ -903,7 +877,6 @@ function ConditionStepInspector({
           <Input
             id="condition-field"
             disabled={readOnly}
-            className="font-mono"
             value={step.field ?? ""}
             placeholder="upgradedAt"
             onChange={(e) => onUpdate({ ...step, field: e.target.value })}
@@ -919,7 +892,6 @@ function ConditionStepInspector({
           <Input
             id="condition-value"
             disabled={readOnly}
-            className="font-mono"
             value={step.value ?? ""}
             placeholder="pro"
             onChange={(e) => onUpdate({ ...step, value: e.target.value })}
@@ -935,7 +907,6 @@ function ConditionStepInspector({
           <Input
             id="condition-template-key"
             disabled={readOnly}
-            className="font-mono"
             value={step.templateKey ?? ""}
             placeholder={`${sequenceId}/welcome`}
             onChange={(e) => onUpdate({ ...step, templateKey: e.target.value })}
@@ -992,7 +963,6 @@ function ChoiceStepInspector({
         <Input
           id="choice-field"
           disabled={readOnly}
-          className="font-mono"
           value={step.field}
           placeholder="$.subscriber.attributes.platform"
           onChange={(e) => onUpdate({ ...step, field: e.target.value })}
@@ -1001,7 +971,7 @@ function ChoiceStepInspector({
 
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold tracking-wide text-content-tertiary uppercase">
+          <span className="text-sm font-medium text-content-primary">
             Branches ({step.branches.length})
           </span>
           {!readOnly && (
@@ -1031,7 +1001,6 @@ function ChoiceStepInspector({
               <div className="min-w-0 flex-1">
                 <Input
                   disabled={readOnly}
-                  className="font-mono"
                   value={branch.value}
                   placeholder="Match value"
                   aria-label={`Branch ${idx + 1} value`}
@@ -1105,12 +1074,11 @@ export function StepInspector({
     return (
       <aside
         aria-label="Workflow inspector"
-        className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface-raised p-4 shadow-raised lg:max-h-[780px] lg:overflow-y-auto"
+        className="flex flex-col gap-4 rounded-xl bg-surface-sunken/70 p-5 lg:max-h-[780px] lg:overflow-y-auto"
       >
         {readOnly && (
-          <p className="rounded-lg bg-surface-sunken px-3 py-2 text-xs text-content-secondary ring-1 ring-inset ring-border-subtle">
-            Read-only in cloud mode. Open a local Mailshot project to edit{" "}
-            <code className="font-mono text-content-primary">sequence.config.ts</code>.
+          <p className="rounded-lg bg-surface-raised px-3 py-2 text-xs text-content-secondary">
+            Read-only in cloud mode. Open a local Mailshot project to edit sequence.config.ts.
           </p>
         )}
         <TriggerSenderInspector definition={definition} readOnly={readOnly} onChange={onChange} />
@@ -1124,7 +1092,7 @@ export function StepInspector({
     return (
       <aside
         aria-label="Workflow inspector"
-        className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-raised p-4 shadow-raised"
+        className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-5"
       >
         <p className="text-sm font-medium text-content-primary">Step not found</p>
         <p className="text-xs text-content-secondary">
@@ -1153,10 +1121,10 @@ export function StepInspector({
   return (
     <aside
       aria-label="Step inspector"
-      className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface-raised p-4 shadow-raised lg:max-h-[780px] lg:overflow-y-auto"
+      className="flex flex-col gap-4 rounded-xl bg-surface-sunken/70 p-5 lg:max-h-[780px] lg:overflow-y-auto"
     >
       {readOnly && (
-        <p className="rounded-lg bg-surface-sunken px-3 py-2 text-xs text-content-secondary ring-1 ring-inset ring-border-subtle">
+        <p className="rounded-lg bg-surface-raised px-3 py-2 text-xs text-content-secondary">
           Read-only in cloud mode. Open a local Mailshot project to edit steps.
         </p>
       )}
@@ -1164,7 +1132,7 @@ export function StepInspector({
       <div className="flex items-start justify-between gap-2 pb-3 hairline-b">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-content-primary">{stepTitleMap[step.type]}</h2>
-          <p className="mt-0.5 font-mono text-xs text-content-tertiary">{selection.path}</p>
+          <p className="mt-0.5 text-xs text-content-tertiary">{selection.path}</p>
         </div>
 
         {!readOnly && (

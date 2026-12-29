@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { CalendarClock, Check, Eye, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type {
@@ -30,17 +31,19 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
-  StatStrip,
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableHeaderCell,
   TableRow,
   type BadgeTone,
 } from "@/components/ui";
+import { DataTable, type DataTableColumnDef } from "@/components/ui/data-table";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { cn, formatDateTime, formatNumber, formatPercent } from "@/lib/utils";
+
+type BroadcastStatusFilter = "all" | "sent" | "scheduled" | "cancelled";
 
 interface BroadcastsApiPayload {
   configured: boolean;
@@ -49,6 +52,14 @@ interface BroadcastsApiPayload {
   error?: string;
   warnings?: string[];
   broadcasts: BroadcastWithStats[];
+  nextCursor?: string;
+  pageSize: number;
+  templates?: TemplateListItem[];
+  tags?: TagSummary[];
+  identities?: SesIdentitySummary[];
+}
+
+interface BroadcastMeta {
   templates: TemplateListItem[];
   tags: TagSummary[];
   identities: SesIdentitySummary[];
@@ -65,13 +76,19 @@ interface AttributeFilterRow {
   value: string;
 }
 
+const STATUS_FILTER_OPTIONS: Array<{ value: BroadcastStatusFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "sent", label: "Sent" },
+  { value: "scheduled", label: "Scheduled" },
+  { value: "cancelled", label: "Cancelled" },
+];
+
 function slugifyBroadcastId(input: string): string {
-  const base = input
+  return input
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
-  return base;
 }
 
 function getBroadcastStatusMeta(status?: BroadcastStatus): {
@@ -114,9 +131,35 @@ function parseFilterAttributeValue(raw: string): unknown {
 }
 
 export function BroadcastsClient() {
-  const [data, setData] = React.useState<BroadcastsApiPayload | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const wantsCompose = searchParams.get("compose") === "1";
+
+  // Server-driven list state
+  const [configured, setConfigured] = React.useState<boolean | null>(null);
+  const [configError, setConfigError] = React.useState<string | undefined>();
+  const [schedulerConfigured, setSchedulerConfigured] = React.useState(false);
+  const [warnings, setWarnings] = React.useState<string[]>([]);
+  const [broadcasts, setBroadcasts] = React.useState<BroadcastWithStats[]>([]);
+  const [nextCursor, setNextCursor] = React.useState<string | undefined>();
+  const [cursorStack, setCursorStack] = React.useState<Array<string | undefined>>([undefined]);
+  const [pageSize, setPageSize] = React.useState(20);
+  const [searchInput, setSearchInput] = React.useState("");
+  const [debouncedQuery, setDebouncedQuery] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<BroadcastStatusFilter>("all");
+  const [isInitialLoading, setIsInitialLoading] = React.useState(true);
+  const [isFetching, setIsFetching] = React.useState(false);
+  const [fetchError, setFetchError] = React.useState<string | null>(null);
+
+  // Composer metadata (fetched only on initial mount or composer open)
+  const [meta, setMeta] = React.useState<BroadcastMeta>({
+    templates: [],
+    tags: [],
+    identities: [],
+  });
+  const metaLoadedRef = React.useRef(false);
+  const requestSeqRef = React.useRef(0);
+  const autoOpenedComposeRef = React.useRef(false);
 
   // Composer state
   const [composerOpen, setComposerOpen] = React.useState(false);
@@ -150,52 +193,169 @@ export function BroadcastsClient() {
   const [cancelTarget, setCancelTarget] = React.useState<BroadcastWithStats | null>(null);
   const [cancelling, setCancelling] = React.useState(false);
 
-  const loadData = React.useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const res = await fetch("/api/broadcasts", { cache: "no-store" });
-      const json = (await res.json()) as BroadcastsApiPayload;
-      setData(json);
-    } catch {
-      toast.error("Unable to load broadcasts.");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const pageIndex = cursorStack.length - 1;
+  const activeCursor = cursorStack[pageIndex];
+
+  // Debounce server search
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery((prev) => {
+        const next = searchInput.trim();
+        if (prev !== next) {
+          setCursorStack([undefined]);
+        }
+        return next;
+      });
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const fetchBroadcasts = React.useCallback(
+    async (options?: { cursor?: string; includeMeta?: boolean; notifyRefresh?: boolean }) => {
+      const seq = ++requestSeqRef.current;
+      const shouldIncludeMeta = options?.includeMeta ?? !metaLoadedRef.current;
+      const params = new URLSearchParams();
+      params.set("limit", String(pageSize));
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (debouncedQuery) params.set("q", debouncedQuery);
+      if (options?.cursor) params.set("cursor", options.cursor);
+      if (shouldIncludeMeta) params.set("includeMeta", "1");
+
+      setIsFetching(true);
+      setFetchError(null);
+      const toastId = options?.notifyRefresh ? toast.loading("Refreshing broadcasts…") : undefined;
+
+      try {
+        const json = await studioFetch<BroadcastsApiPayload>(
+          `/api/broadcasts?${params.toString()}`,
+          { cache: "no-store" },
+          "load broadcasts",
+        );
+
+        if (seq !== requestSeqRef.current) return;
+
+        setConfigured(json.configured);
+        setConfigError(json.error);
+        setSchedulerConfigured(json.schedulerConfigured);
+        setBroadcasts(json.broadcasts ?? []);
+        setNextCursor(json.nextCursor);
+        setWarnings(json.warnings ?? []);
+
+        if (shouldIncludeMeta && json.configured) {
+          metaLoadedRef.current = true;
+          setMeta({
+            templates: json.templates ?? [],
+            tags: json.tags ?? [],
+            identities: json.identities ?? [],
+          });
+        }
+
+        if (toastId !== undefined) {
+          toast.success("Broadcasts refreshed", { id: toastId });
+        }
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        const msg = formatFriendlyError(err, "load broadcasts");
+        setFetchError(msg);
+        if (toastId !== undefined) {
+          toast.error(msg, { id: toastId });
+        } else {
+          toast.error(msg);
+        }
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setIsInitialLoading(false);
+          setIsFetching(false);
+        }
+      }
+    },
+    [debouncedQuery, pageSize, statusFilter],
+  );
 
   React.useEffect(() => {
-    void loadData(false);
-  }, [loadData]);
+    void fetchBroadcasts({ cursor: activeCursor });
+  }, [fetchBroadcasts, activeCursor]);
 
-  // Reset dry run whenever audience-affecting fields change
   const invalidateDryRun = React.useCallback(() => {
     setDryRunResult(null);
     setComposerError(null);
   }, []);
 
-  const openComposer = () => {
-    const defaults = getDefaultScheduleDateTime();
-    const verifiedEmails = (data?.identities ?? []).filter(
-      (i) => i.verificationStatus === "SUCCESS" && i.identityName.includes("@"),
-    );
-    setSubject("");
-    setBroadcastId("");
-    setIdEditedManually(false);
-    setTemplateKey(data?.templates[0]?.templateKey ?? "");
-    setFromName("");
-    setFromEmail(verifiedEmails[0]?.identityName ?? "");
-    setReplyToEmail("");
-    setSelectedTags([]);
-    setCustomTagInput("");
-    setAttrRows([]);
-    setDeliveryMode("now");
-    setScheduleDate(defaults.date);
-    setScheduleTime(defaults.time);
-    setDryRunResult(null);
-    setComposerError(null);
-    setComposerOpen(true);
+  const openComposer = React.useCallback(
+    (metaOverride?: BroadcastMeta) => {
+      const sourceMeta = metaOverride ?? meta;
+      const defaults = getDefaultScheduleDateTime();
+      const verifiedEmails = sourceMeta.identities.filter(
+        (i) => i.verificationStatus === "SUCCESS" && i.identityName.includes("@"),
+      );
+      setSubject("");
+      setBroadcastId("");
+      setIdEditedManually(false);
+      setTemplateKey(sourceMeta.templates[0]?.templateKey ?? "");
+      setFromName("");
+      setFromEmail(verifiedEmails[0]?.identityName ?? "");
+      setReplyToEmail("");
+      setSelectedTags([]);
+      setCustomTagInput("");
+      setAttrRows([]);
+      setDeliveryMode("now");
+      setScheduleDate(defaults.date);
+      setScheduleTime(defaults.time);
+      setDryRunResult(null);
+      setComposerError(null);
+      setComposerOpen(true);
+
+      if (!metaLoadedRef.current) {
+        void fetchBroadcasts({ cursor: activeCursor, includeMeta: true });
+      }
+    },
+    [activeCursor, fetchBroadcasts, meta],
+  );
+
+  // Auto-open composer when navigated with ?compose=1
+  React.useEffect(() => {
+    if (!wantsCompose || autoOpenedComposeRef.current) return;
+    if (configured === true && !isInitialLoading) {
+      autoOpenedComposeRef.current = true;
+      openComposer(meta);
+      router.replace("/broadcasts", { scroll: false });
+    }
+  }, [wantsCompose, configured, isInitialLoading, openComposer, meta, router]);
+
+  // Fill defaults when metadata arrives while composer is already open
+  React.useEffect(() => {
+    if (!composerOpen) return;
+    if (!templateKey && meta.templates[0]?.templateKey) {
+      setTemplateKey(meta.templates[0].templateKey);
+    }
+    if (!fromEmail) {
+      const firstVerified = meta.identities.find(
+        (i) => i.verificationStatus === "SUCCESS" && i.identityName.includes("@"),
+      );
+      if (firstVerified) {
+        setFromEmail(firstVerified.identityName);
+      }
+    }
+  }, [composerOpen, meta, templateKey, fromEmail]);
+
+  const handleStatusChange = (nextStatus: BroadcastStatusFilter) => {
+    if (nextStatus === statusFilter) return;
+    setStatusFilter(nextStatus);
+    setCursorStack([undefined]);
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCursorStack([undefined]);
+  };
+
+  const handleNextPage = () => {
+    if (!nextCursor) return;
+    setCursorStack((prev) => [...prev, nextCursor]);
+  };
+
+  const handlePreviousPage = () => {
+    setCursorStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
   };
 
   const handleSubjectChange = (value: string) => {
@@ -286,26 +446,32 @@ export function BroadcastsClient() {
     }
 
     setDryRunLoading(true);
+    const toastId = toast.loading("Calculating matching audience…");
     try {
-      const res = await fetch("/api/broadcasts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "dry_run", ...payload }),
-      });
-      const json = (await res.json()) as {
-        error?: string;
-        result?: { audienceSize: number };
-      };
-      if (!res.ok || !json.result) {
-        setComposerError(json.error ?? "Dry run failed.");
-        return;
+      const json = await studioFetch<{ result?: { audienceSize: number } }>(
+        "/api/broadcasts",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "dry_run", ...payload }),
+        },
+        "preview the broadcast audience",
+      );
+      if (!json.result) {
+        throw new Error("Audience count was not returned.");
       }
       setDryRunResult({
         audienceSize: json.result.audienceSize,
         checkedAt: new Date().toISOString(),
       });
-    } catch {
-      setComposerError("Network error while calculating audience.");
+      toast.success(
+        `Matched ${formatNumber(json.result.audienceSize)} active ${json.result.audienceSize === 1 ? "subscriber" : "subscribers"}`,
+        { id: toastId },
+      );
+    } catch (err) {
+      const msg = formatFriendlyError(err, "preview the broadcast audience");
+      setComposerError(msg);
+      toast.error(msg, { id: toastId });
     } finally {
       setDryRunLoading(false);
     }
@@ -329,131 +495,270 @@ export function BroadcastsClient() {
 
     setComposerError(null);
     setSubmitting(true);
+    const isSchedule = deliveryMode === "schedule";
+    const toastId = toast.loading(isSchedule ? "Scheduling broadcast…" : "Queueing broadcast…");
+
     try {
-      const res = await fetch("/api/broadcasts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: deliveryMode === "schedule" ? "schedule" : "send",
-          ...payload,
-          ...(deliveryMode === "schedule" && scheduledIso ? { scheduledAt: scheduledIso } : {}),
-        }),
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setComposerError(json.error ?? "Failed to dispatch broadcast.");
-        return;
-      }
+      await studioFetch(
+        "/api/broadcasts",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: isSchedule ? "schedule" : "send",
+            ...payload,
+            ...(isSchedule && scheduledIso ? { scheduledAt: scheduledIso } : {}),
+          }),
+        },
+        isSchedule ? "schedule the broadcast" : "send the broadcast",
+      );
 
       toast.success(
-        deliveryMode === "schedule"
-          ? `Broadcast scheduled for ${formatNumber(dryRunResult.audienceSize)} ${dryRunResult.audienceSize === 1 ? "subscriber" : "subscribers"}.`
-          : `Broadcast queued for ${formatNumber(dryRunResult.audienceSize)} ${dryRunResult.audienceSize === 1 ? "subscriber" : "subscribers"}.`,
+        isSchedule
+          ? `Broadcast scheduled for ${formatNumber(dryRunResult.audienceSize)} ${dryRunResult.audienceSize === 1 ? "subscriber" : "subscribers"}`
+          : `Broadcast queued for ${formatNumber(dryRunResult.audienceSize)} ${dryRunResult.audienceSize === 1 ? "subscriber" : "subscribers"}`,
+        { id: toastId },
       );
       setComposerOpen(false);
-      await loadData(true);
-    } catch {
-      setComposerError("Network error while sending broadcast.");
+      setCursorStack([undefined]);
+      await fetchBroadcasts({ cursor: undefined, includeMeta: false });
+    } catch (err) {
+      const msg = formatFriendlyError(
+        err,
+        isSchedule ? "schedule the broadcast" : "send the broadcast",
+      );
+      setComposerError(msg);
+      toast.error(msg, { id: toastId });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const openCampaignDetail = async (id: string) => {
+  const openCampaignDetail = React.useCallback(async (id: string) => {
     setSelectedBroadcastId(id);
     setDetailData(null);
     setDetailLoading(true);
     try {
-      const res = await fetch(`/api/broadcasts/${encodeURIComponent(id)}`, {
-        cache: "no-store",
-      });
-      const json = (await res.json()) as BroadcastDetailPayload & {
-        error?: string;
-      };
-      if (!res.ok) {
-        toast.error(json.error ?? "Unable to load campaign details.");
-        setSelectedBroadcastId(null);
-        return;
-      }
+      const json = await studioFetch<BroadcastDetailPayload>(
+        `/api/broadcasts/${encodeURIComponent(id)}`,
+        { cache: "no-store" },
+        "load campaign details",
+      );
       setDetailData(json);
-    } catch {
-      toast.error("Unable to load campaign details.");
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "load campaign details"));
       setSelectedBroadcastId(null);
     } finally {
       setDetailLoading(false);
     }
-  };
+  }, []);
 
   const confirmCancelSchedule = async () => {
     if (!cancelTarget) return;
     setCancelling(true);
+    const toastId = toast.loading("Cancelling scheduled broadcast…");
     try {
-      const res = await fetch(`/api/broadcasts/${encodeURIComponent(cancelTarget.broadcastId)}`, {
-        method: "DELETE",
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        toast.error(json.error ?? "Failed to cancel scheduled broadcast.");
-        return;
-      }
-      toast.success(`Cancelled schedule for ${cancelTarget.broadcastId}.`);
+      await studioFetch(
+        `/api/broadcasts/${encodeURIComponent(cancelTarget.broadcastId)}`,
+        { method: "DELETE" },
+        "cancel the scheduled broadcast",
+      );
+      toast.success(`Cancelled schedule for ${cancelTarget.broadcastId}`, { id: toastId });
       setCancelTarget(null);
       if (selectedBroadcastId === cancelTarget.broadcastId) {
         setSelectedBroadcastId(null);
       }
-      await loadData(true);
-    } catch {
-      toast.error("Network error while cancelling schedule.");
+      await fetchBroadcasts({ cursor: activeCursor, includeMeta: false });
+    } catch (err) {
+      toast.error(formatFriendlyError(err, "cancel the scheduled broadcast"), { id: toastId });
     } finally {
       setCancelling(false);
     }
   };
 
-  // KPI calculations
-  const broadcasts = data?.broadcasts ?? [];
-  const totalBroadcasts = broadcasts.length;
-  const scheduledCount = broadcasts.filter((b) => b.status === "scheduled").length;
-  const totalDelivered = broadcasts.reduce((acc, b) => acc + (b.deliveryCount ?? 0), 0);
-  const sentWithDeliveries = broadcasts.filter((b) => (b.deliveryCount ?? 0) > 0);
-  const avgOpenRate =
-    sentWithDeliveries.length > 0
-      ? sentWithDeliveries.reduce((acc, b) => acc + b.openCount / b.deliveryCount, 0) /
-        sentWithDeliveries.length
-      : 0;
+  // Page summary metrics
+  const summaryStats = React.useMemo(() => {
+    const shownCount = broadcasts.length;
+    const scheduledCount = broadcasts.filter((b) => b.status === "scheduled").length;
+    const totalDelivered = broadcasts.reduce((acc, b) => acc + (b.deliveryCount ?? 0), 0);
+    const sentWithDeliveries = broadcasts.filter((b) => (b.deliveryCount ?? 0) > 0);
+    const avgOpenRate =
+      sentWithDeliveries.length > 0
+        ? sentWithDeliveries.reduce((acc, b) => acc + b.openCount / b.deliveryCount, 0) /
+          sentWithDeliveries.length
+        : 0;
+    return { shownCount, scheduledCount, totalDelivered, avgOpenRate };
+  }, [broadcasts]);
 
-  const verifiedIdentities = (data?.identities ?? []).filter(
-    (i) => i.verificationStatus === "SUCCESS",
+  const verifiedIdentities = React.useMemo(
+    () => meta.identities.filter((i) => i.verificationStatus === "SUCCESS"),
+    [meta.identities],
   );
 
   const canConfirmSend =
     dryRunResult !== null &&
     dryRunResult.audienceSize > 0 &&
     !submitting &&
-    (deliveryMode === "now" || (Boolean(data?.schedulerConfigured) && Boolean(scheduledIso)));
+    (deliveryMode === "now" || (schedulerConfigured && Boolean(scheduledIso)));
+
+  const hasActiveFilter = statusFilter !== "all" || Boolean(debouncedQuery);
+
+  const columns = React.useMemo<DataTableColumnDef<BroadcastWithStats>[]>(
+    () => [
+      {
+        id: "campaign",
+        header: "Campaign",
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <div className="flex max-w-xs flex-col gap-0.5 whitespace-normal">
+              <span className="truncate font-medium text-content-primary">{item.subject}</span>
+              <span className="truncate text-xs text-content-tertiary">{item.broadcastId}</span>
+            </div>
+          );
+        },
+      },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row }) => {
+          const metaStatus = getBroadcastStatusMeta(row.original.status);
+          return <Badge tone={metaStatus.tone}>{metaStatus.label}</Badge>;
+        },
+      },
+      {
+        id: "audience",
+        header: "Audience",
+        meta: { align: "right" as const },
+        cell: ({ row }) => formatNumber(row.original.audienceSize),
+      },
+      {
+        id: "delivered",
+        header: "Delivered",
+        meta: { align: "right" as const },
+        cell: ({ row }) => formatNumber(row.original.deliveryCount),
+      },
+      {
+        id: "openRate",
+        header: "Open rate",
+        meta: { align: "right" as const },
+        cell: ({ row }) => {
+          const item = row.original;
+          return item.deliveryCount > 0
+            ? formatPercent(item.openCount / item.deliveryCount, { isRatio: true })
+            : "—";
+        },
+      },
+      {
+        id: "clickRate",
+        header: "Click rate",
+        meta: { align: "right" as const },
+        cell: ({ row }) => {
+          const item = row.original;
+          return item.deliveryCount > 0
+            ? formatPercent(item.clickCount / item.deliveryCount, { isRatio: true })
+            : "—";
+        },
+      },
+      {
+        id: "timestamp",
+        header: "Sent / scheduled",
+        cell: ({ row }) => {
+          const item = row.original;
+          const timestamp =
+            item.status === "scheduled" ? (item.scheduledAt ?? item.sentAt) : item.sentAt;
+          return (
+            <span className="whitespace-nowrap text-content-secondary tabular-nums">
+              {formatDateTime(timestamp)}
+            </span>
+          );
+        },
+      },
+      {
+        id: "actions",
+        header: "Actions",
+        meta: { align: "right" as const },
+        cell: ({ row }) => {
+          const item = row.original;
+          return item.status === "scheduled" ? (
+            <Button variant="danger" size="sm" onClick={() => setCancelTarget(item)}>
+              Cancel schedule
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void openCampaignDetail(item.broadcastId)}
+            >
+              Inspect
+            </Button>
+          );
+        },
+      },
+    ],
+    [openCampaignDetail],
+  );
+
+  const statusFilterPills = (
+    <div
+      role="group"
+      aria-label="Filter by status"
+      className="inline-flex items-center gap-0.5 rounded-lg bg-surface-sunken/70 p-0.5"
+    >
+      {STATUS_FILTER_OPTIONS.map((option) => {
+        const active = statusFilter === option.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => handleStatusChange(option.value)}
+            className={cn(
+              "h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors",
+              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+              active
+                ? "bg-surface-raised text-content-primary shadow-raised"
+                : "text-content-secondary hover:text-content-primary",
+            )}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Broadcasts"
-        description="Send one-time campaigns or schedule EventBridge deliveries to targeted subscriber segments."
+        info="Send one-time campaigns or schedule EventBridge deliveries to targeted subscriber segments."
         action={
           <>
             <Button
               variant="secondary"
               size="md"
               iconSide="left"
-              loading={refreshing}
-              onClick={() => void loadData(true)}
+              loading={isFetching && !isInitialLoading}
+              onClick={() =>
+                void fetchBroadcasts({
+                  cursor: activeCursor,
+                  includeMeta: false,
+                  notifyRefresh: true,
+                })
+              }
             >
-              {!refreshing && <RefreshCw className="size-4 shrink-0" aria-hidden="true" />}
+              {!(isFetching && !isInitialLoading) && (
+                <RefreshCw className="size-4 shrink-0" aria-hidden="true" />
+              )}
               Refresh
             </Button>
             <Button
               variant="primary"
               size="md"
               iconSide="left"
-              disabled={!data?.configured}
-              onClick={openComposer}
+              disabled={!configured}
+              onClick={() => openComposer()}
             >
               <Plus className="size-4 shrink-0" aria-hidden="true" />
               New broadcast
@@ -462,27 +767,11 @@ export function BroadcastsClient() {
         }
       />
 
-      {loading ? (
-        <div className="flex flex-col gap-6">
-          <div className="grid grid-cols-2 gap-6 hairline-b pb-6 lg:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <div key={idx} className="flex flex-col gap-2">
-                <Skeleton className="h-4 w-28" />
-                <Skeleton className="h-8 w-20" />
-              </div>
-            ))}
-          </div>
-          <div className="flex flex-col gap-3">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <Skeleton key={idx} className="h-12 w-full" />
-            ))}
-          </div>
-        </div>
-      ) : !data?.configured ? (
+      {configured === false && !isInitialLoading ? (
         <EmptyState
           title="Connect your AWS stack to send broadcasts"
           description={
-            data?.error ??
+            configError ??
             "Configure your Mailshot stack environment variables in Settings before composing or scheduling broadcasts."
           }
           action={
@@ -493,137 +782,136 @@ export function BroadcastsClient() {
         />
       ) : (
         <>
-          <StatStrip
-            items={[
-              {
-                label: "Total broadcasts",
-                value: formatNumber(totalBroadcasts),
-              },
-              {
-                label: "Scheduled",
-                value: formatNumber(scheduledCount),
-                tone: scheduledCount > 0 ? "default" : "default",
-              },
-              {
-                label: "Total delivered",
-                value: formatNumber(totalDelivered),
-              },
-              {
-                label: "Avg open rate",
-                value: formatPercent(avgOpenRate, { isRatio: true }),
-              },
-            ]}
-          />
+          {/* Borderless recessed summary well */}
+          <div className="rounded-xl bg-surface-sunken/70 p-5">
+            {isInitialLoading ? (
+              <div className="grid grid-cols-2 gap-6 lg:grid-cols-4">
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <div key={idx} className="flex flex-col gap-2">
+                    <Skeleton className="h-4 w-24" />
+                    <Skeleton className="h-7 w-16" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <dl className="grid grid-cols-2 gap-6 lg:grid-cols-4">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <dt className="truncate text-xs font-medium text-content-secondary">
+                    Shown on page
+                  </dt>
+                  <dd className="text-2xl font-semibold tracking-tight text-content-primary tabular-nums">
+                    {formatNumber(summaryStats.shownCount)}
+                  </dd>
+                </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <dt className="truncate text-xs font-medium text-content-secondary">Scheduled</dt>
+                  <dd className="text-2xl font-semibold tracking-tight text-content-primary tabular-nums">
+                    {formatNumber(summaryStats.scheduledCount)}
+                  </dd>
+                </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <dt className="truncate text-xs font-medium text-content-secondary">
+                    Delivered (page)
+                  </dt>
+                  <dd className="text-2xl font-semibold tracking-tight text-content-primary tabular-nums">
+                    {formatNumber(summaryStats.totalDelivered, true)}
+                  </dd>
+                </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <dt className="truncate text-xs font-medium text-content-secondary">
+                    Avg open rate
+                  </dt>
+                  <dd className="text-2xl font-semibold tracking-tight text-content-primary tabular-nums">
+                    {formatPercent(summaryStats.avgOpenRate, { isRatio: true })}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </div>
 
-          {data.warnings && data.warnings.length > 0 && (
+          {warnings.length > 0 && (
             <div
               role="status"
-              className="rounded-lg border border-border-subtle bg-warning-soft px-4 py-3 text-sm text-warning"
+              className="rounded-xl bg-warning-soft/80 px-4 py-3 text-sm text-warning"
             >
-              {data.warnings.join(" ")}
+              {warnings.join(" ")}
             </div>
           )}
 
-          {broadcasts.length === 0 ? (
-            <EmptyState
-              title="No broadcasts sent yet"
-              description="Compose a broadcast to reach your active subscribers with any published S3 template. Every send runs a mandatory audience dry run first."
-              action={
-                <Button variant="secondary" iconSide="left" onClick={openComposer}>
-                  <Plus className="size-4 shrink-0" aria-hidden="true" />
-                  New broadcast
-                </Button>
-              }
-            />
-          ) : (
-            <TableContainer>
-              <Table>
-                <TableHead>
-                  <TableRow>
-                    <TableHeaderCell>Campaign</TableHeaderCell>
-                    <TableHeaderCell>Status</TableHeaderCell>
-                    <TableHeaderCell className="text-right">Audience</TableHeaderCell>
-                    <TableHeaderCell className="text-right">Delivered</TableHeaderCell>
-                    <TableHeaderCell className="text-right">Open rate</TableHeaderCell>
-                    <TableHeaderCell className="text-right">Click rate</TableHeaderCell>
-                    <TableHeaderCell>Sent / scheduled</TableHeaderCell>
-                    <TableHeaderCell className="text-right">Actions</TableHeaderCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {broadcasts.map((item) => {
-                    const statusMeta = getBroadcastStatusMeta(item.status);
-                    const openRate =
-                      item.deliveryCount > 0 ? item.openCount / item.deliveryCount : 0;
-                    const clickRate =
-                      item.deliveryCount > 0 ? item.clickCount / item.deliveryCount : 0;
-                    const timestamp =
-                      item.status === "scheduled" ? (item.scheduledAt ?? item.sentAt) : item.sentAt;
-
-                    return (
-                      <TableRow
-                        key={item.SK}
-                        onClick={() => void openCampaignDetail(item.broadcastId)}
-                        className="cursor-pointer hover:bg-surface-hover/60"
-                      >
-                        <TableCell className="max-w-xs whitespace-normal">
-                          <div className="flex flex-col gap-0.5">
-                            <span className="truncate font-medium text-content-primary">
-                              {item.subject}
-                            </span>
-                            <span className="truncate font-mono text-xs text-content-tertiary">
-                              {item.broadcastId}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(item.audienceSize)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNumber(item.deliveryCount)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {item.deliveryCount > 0
-                            ? formatPercent(openRate, { isRatio: true })
-                            : "—"}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {item.deliveryCount > 0
-                            ? formatPercent(clickRate, { isRatio: true })
-                            : "—"}
-                        </TableCell>
-                        <TableCell className="text-content-secondary tabular-nums">
-                          {formatDateTime(timestamp)}
-                        </TableCell>
-                        <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                          {item.status === "scheduled" ? (
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              onClick={() => setCancelTarget(item)}
-                            >
-                              Cancel schedule
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => void openCampaignDetail(item.broadcastId)}
-                            >
-                              Inspect
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
+          {fetchError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-danger-soft/80 px-4 py-3 text-sm text-danger"
+            >
+              <span>{fetchError}</span>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void fetchBroadcasts({ cursor: activeCursor, includeMeta: false })}
+              >
+                Try again
+              </Button>
+            </div>
           )}
+
+          <DataTable
+            columns={columns}
+            data={broadcasts}
+            getRowId={(row) => row.SK}
+            isLoading={isInitialLoading}
+            isFetching={isFetching}
+            skeletonRows={6}
+            searchValue={searchInput}
+            onSearchChange={setSearchInput}
+            searchPlaceholder="Search campaigns…"
+            filters={statusFilterPills}
+            onRowClick={(row) => void openCampaignDetail(row.broadcastId)}
+            ariaLabel="Broadcast campaigns"
+            pagination={{
+              mode: "cursor",
+              pageIndex,
+              pageSize,
+              hasNextPage: Boolean(nextCursor),
+              hasPreviousPage: pageIndex > 0,
+              onNextPage: handleNextPage,
+              onPreviousPage: handlePreviousPage,
+              onPageSizeChange: handlePageSizeChange,
+              pageSizeOptions: [10, 20, 50],
+              itemCount: broadcasts.length,
+            }}
+            emptyState={
+              hasActiveFilter ? (
+                <EmptyState
+                  title="No matching broadcasts"
+                  description="No campaigns matched your search or status filter."
+                  action={
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setSearchInput("");
+                        setDebouncedQuery("");
+                        setStatusFilter("all");
+                        setCursorStack([undefined]);
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="No broadcasts sent yet"
+                  description="Compose a broadcast to reach active subscribers with any published template."
+                  action={
+                    <Button variant="secondary" iconSide="left" onClick={() => openComposer()}>
+                      <Plus className="size-4 shrink-0" aria-hidden="true" />
+                      New broadcast
+                    </Button>
+                  }
+                />
+              )
+            }
+          />
         </>
       )}
 
@@ -633,8 +921,7 @@ export function BroadcastsClient() {
           <DialogHeader>
             <DialogTitle>New broadcast</DialogTitle>
             <DialogDescription>
-              Target subscribers by tags or attributes, run a mandatory dry run to confirm audience
-              size, then send immediately or schedule in UTC.
+              Run an audience preview before sending or scheduling.
             </DialogDescription>
           </DialogHeader>
 
@@ -666,7 +953,6 @@ export function BroadcastsClient() {
                     setComposerError(null);
                   }}
                   placeholder="spring-release-2026-04-01"
-                  className="font-mono"
                   required
                 />
               </div>
@@ -675,7 +961,7 @@ export function BroadcastsClient() {
                 <Label htmlFor="bc-template" required>
                   Template
                 </Label>
-                {(data?.templates ?? []).length > 0 ? (
+                {meta.templates.length > 0 ? (
                   <Select
                     value={templateKey}
                     onValueChange={(val) => {
@@ -684,10 +970,10 @@ export function BroadcastsClient() {
                     }}
                   >
                     <SelectTrigger id="bc-template">
-                      <SelectValue placeholder="Select an S3 template" />
+                      <SelectValue placeholder="Select a template" />
                     </SelectTrigger>
                     <SelectContent>
-                      {(data?.templates ?? []).map((tpl) => (
+                      {meta.templates.map((tpl) => (
                         <SelectItem key={tpl.templateKey} value={tpl.templateKey}>
                           {tpl.templateKey}
                         </SelectItem>
@@ -703,7 +989,6 @@ export function BroadcastsClient() {
                       invalidateDryRun();
                     }}
                     placeholder="broadcasts/announcement"
-                    className="font-mono"
                     required
                   />
                 )}
@@ -727,7 +1012,7 @@ export function BroadcastsClient() {
                           key={ident.identityName}
                           type="button"
                           onClick={() => setFromEmail(suggested)}
-                          className="cursor-pointer rounded-md bg-surface-sunken px-2 py-0.5 font-mono text-xs text-content-secondary ring-1 ring-inset ring-border-subtle hover:bg-surface-hover hover:text-content-primary"
+                          className="cursor-pointer rounded-md bg-surface-sunken px-2 py-0.5 text-xs text-content-secondary hover:bg-surface-hover hover:text-content-primary"
                         >
                           {ident.identityName}
                         </button>
@@ -780,20 +1065,16 @@ export function BroadcastsClient() {
 
             {/* Audience filters */}
             <div className="flex flex-col gap-3 pt-4 hairline-t">
-              <div className="flex flex-col gap-0.5">
-                <p className="text-sm font-medium text-content-primary">Audience filters</p>
-                <p className="text-xs text-content-tertiary">
-                  Leave empty to target all active subscribers. Selected tags use AND logic
-                  (subscribers must have all selected tags).
-                </p>
-              </div>
+              <p className="text-sm font-medium text-content-primary">Audience filters</p>
 
               {/* Multi-tag selector */}
               <div className="flex flex-col gap-2">
-                <Label htmlFor="bc-custom-tag">Tags (AND match)</Label>
-                {(data?.tags ?? []).length > 0 && (
+                <Label htmlFor="bc-custom-tag" hint="Matches subscribers with all selected tags">
+                  Tags
+                </Label>
+                {meta.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
-                    {(data?.tags ?? []).map((t) => {
+                    {meta.tags.map((t) => {
                       const active = selectedTags.includes(t.tag);
                       return (
                         <button
@@ -802,10 +1083,10 @@ export function BroadcastsClient() {
                           onClick={() => toggleTag(t.tag)}
                           aria-pressed={active}
                           className={cn(
-                            "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums ring-1 ring-inset",
+                            "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors",
                             active
-                              ? "bg-accent-soft text-accent ring-accent/30"
-                              : "bg-surface-sunken text-content-secondary ring-border-subtle hover:bg-surface-hover hover:text-content-primary",
+                              ? "bg-accent-soft text-accent"
+                              : "bg-surface-sunken text-content-secondary hover:bg-surface-hover hover:text-content-primary",
                           )}
                         >
                           {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
@@ -817,17 +1098,16 @@ export function BroadcastsClient() {
                   </div>
                 )}
 
-                {selectedTags.filter((tag) => !(data?.tags ?? []).some((t) => t.tag === tag))
-                  .length > 0 && (
+                {selectedTags.filter((tag) => !meta.tags.some((t) => t.tag === tag)).length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {selectedTags
-                      .filter((tag) => !(data?.tags ?? []).some((t) => t.tag === tag))
+                      .filter((tag) => !meta.tags.some((t) => t.tag === tag))
                       .map((tag) => (
                         <button
                           key={tag}
                           type="button"
                           onClick={() => toggleTag(tag)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent ring-1 ring-inset ring-accent/30"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent"
                         >
                           <span>{tag}</span>
                           <span aria-hidden="true">×</span>
@@ -885,7 +1165,6 @@ export function BroadcastsClient() {
                             value={row.key}
                             onChange={(e) => updateAttrRow(row.id, "key", e.target.value)}
                             placeholder="plan"
-                            className="font-mono"
                           />
                         </div>
                         <div className="flex flex-col gap-1">
@@ -913,16 +1192,10 @@ export function BroadcastsClient() {
               </div>
             </div>
 
-            {/* Mandatory Dry Run */}
-            <div className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-sunken p-4">
+            {/* Mandatory Dry Run in clean borderless recessed well */}
+            <div className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-col gap-0.5">
-                  <p className="text-sm font-medium text-content-primary">Audience dry run</p>
-                  <p className="text-xs text-content-secondary">
-                    Required before sending or scheduling. Evaluates exact matching active
-                    subscribers without sending any email.
-                  </p>
-                </div>
+                <p className="text-sm font-medium text-content-primary">Audience dry run</p>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -968,10 +1241,10 @@ export function BroadcastsClient() {
                   aria-checked={deliveryMode === "now"}
                   onClick={() => setDeliveryMode("now")}
                   className={cn(
-                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left",
+                    "flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left transition-colors",
                     deliveryMode === "now"
-                      ? "border-accent bg-accent-soft/50"
-                      : "border-border-subtle bg-surface-page hover:bg-surface-hover/50",
+                      ? "bg-accent-soft/60 ring-1 ring-inset ring-accent/40"
+                      : "bg-surface-sunken/70 hover:bg-surface-hover/60",
                   )}
                 >
                   <Send
@@ -984,7 +1257,7 @@ export function BroadcastsClient() {
                   <div className="flex flex-col gap-0.5">
                     <span className="text-sm font-medium text-content-primary">Send now</span>
                     <span className="text-xs text-content-secondary">
-                      Invoke BroadcastFn immediately.
+                      Start delivery immediately
                     </span>
                   </div>
                 </button>
@@ -995,10 +1268,10 @@ export function BroadcastsClient() {
                   aria-checked={deliveryMode === "schedule"}
                   onClick={() => setDeliveryMode("schedule")}
                   className={cn(
-                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left",
+                    "flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left transition-colors",
                     deliveryMode === "schedule"
-                      ? "border-accent bg-accent-soft/50"
-                      : "border-border-subtle bg-surface-page hover:bg-surface-hover/50",
+                      ? "bg-accent-soft/60 ring-1 ring-inset ring-accent/40"
+                      : "bg-surface-sunken/70 hover:bg-surface-hover/60",
                   )}
                 >
                   <CalendarClock
@@ -1012,27 +1285,24 @@ export function BroadcastsClient() {
                     <span className="text-sm font-medium text-content-primary">
                       Schedule for later
                     </span>
-                    <span className="text-xs text-content-secondary">
-                      One-shot EventBridge Scheduler rule (UTC).
-                    </span>
+                    <span className="text-xs text-content-secondary">One-shot delivery in UTC</span>
                   </div>
                 </button>
               </div>
 
               {deliveryMode === "schedule" && (
-                <div className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface-sunken/60 p-3.5">
-                  {!data?.schedulerConfigured && (
+                <div className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-4">
+                  {!schedulerConfigured && (
                     <div
                       role="alert"
                       className="rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning"
                     >
-                      <span className="font-medium">SCHEDULER_ROLE_ARN is not configured yet.</span>{" "}
-                      Deploy the updated Mailshot stack and set{" "}
-                      <code className="font-mono">SCHEDULER_ROLE_ARN</code> in{" "}
+                      <span className="font-medium">Scheduling isn&apos;t enabled yet.</span> Deploy
+                      the stack and save SCHEDULER_ROLE_ARN in{" "}
                       <Link href="/settings" className="underline underline-offset-2">
                         Settings
-                      </Link>{" "}
-                      to enable scheduled broadcasts.
+                      </Link>
+                      .
                     </div>
                   )}
 
@@ -1061,8 +1331,8 @@ export function BroadcastsClient() {
                     </div>
                   </div>
                   {scheduledIso && (
-                    <p className="font-mono text-xs text-content-tertiary tabular-nums">
-                      Scheduled UTC timestamp: {scheduledIso}
+                    <p className="text-xs text-content-tertiary tabular-nums">
+                      Scheduled UTC time: {formatDateTime(scheduledIso)}
                     </p>
                   )}
                 </div>
@@ -1112,15 +1382,13 @@ export function BroadcastsClient() {
             <DialogTitle>
               {detailData?.broadcast.subject ?? selectedBroadcastId ?? "Campaign"}
             </DialogTitle>
-            <DialogDescription className="font-mono text-xs">
-              {selectedBroadcastId}
-            </DialogDescription>
+            <DialogDescription className="text-xs">{selectedBroadcastId}</DialogDescription>
           </DialogHeader>
 
           {detailLoading || !detailData ? (
             <div className="flex flex-col gap-3 py-2">
-              <Skeleton className="h-16 w-full" />
-              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-20 w-full rounded-xl" />
+              <Skeleton className="h-24 w-full rounded-xl" />
             </div>
           ) : (
             <div className="flex flex-col gap-5">
@@ -1135,46 +1403,54 @@ export function BroadcastsClient() {
                 </span>
               </div>
 
-              <StatStrip
-                items={[
-                  {
-                    label: "Audience",
-                    value: formatNumber(detailData.broadcast.audienceSize),
-                  },
-                  {
-                    label: "Delivered",
-                    value: formatNumber(detailData.broadcast.deliveryCount),
-                  },
-                  {
-                    label: "Opens",
-                    value: formatNumber(detailData.broadcast.openCount),
-                    detail:
-                      detailData.broadcast.deliveryCount > 0
-                        ? formatPercent(
-                            detailData.broadcast.openCount / detailData.broadcast.deliveryCount,
-                            { isRatio: true },
-                          )
-                        : undefined,
-                  },
-                  {
-                    label: "Clicks",
-                    value: formatNumber(detailData.broadcast.clickCount),
-                    detail:
-                      detailData.broadcast.deliveryCount > 0
-                        ? formatPercent(
-                            detailData.broadcast.clickCount / detailData.broadcast.deliveryCount,
-                            { isRatio: true },
-                          )
-                        : undefined,
-                  },
-                ]}
-              />
+              <dl className="grid grid-cols-2 gap-4 rounded-xl bg-surface-sunken/70 p-4 sm:grid-cols-4">
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-xs font-medium text-content-secondary">Audience</dt>
+                  <dd className="text-xl font-semibold text-content-primary tabular-nums">
+                    {formatNumber(detailData.broadcast.audienceSize)}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-xs font-medium text-content-secondary">Delivered</dt>
+                  <dd className="text-xl font-semibold text-content-primary tabular-nums">
+                    {formatNumber(detailData.broadcast.deliveryCount)}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-xs font-medium text-content-secondary">Opens</dt>
+                  <dd className="flex items-baseline gap-1.5 text-xl font-semibold text-content-primary tabular-nums">
+                    <span>{formatNumber(detailData.broadcast.openCount)}</span>
+                    {detailData.broadcast.deliveryCount > 0 && (
+                      <span className="text-xs font-medium text-content-tertiary">
+                        {formatPercent(
+                          detailData.broadcast.openCount / detailData.broadcast.deliveryCount,
+                          { isRatio: true },
+                        )}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-xs font-medium text-content-secondary">Clicks</dt>
+                  <dd className="flex items-baseline gap-1.5 text-xl font-semibold text-content-primary tabular-nums">
+                    <span>{formatNumber(detailData.broadcast.clickCount)}</span>
+                    {detailData.broadcast.deliveryCount > 0 && (
+                      <span className="text-xs font-medium text-content-tertiary">
+                        {formatPercent(
+                          detailData.broadcast.clickCount / detailData.broadcast.deliveryCount,
+                          { isRatio: true },
+                        )}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              </dl>
 
               {/* Metadata */}
-              <dl className="grid grid-cols-1 gap-3 rounded-lg bg-surface-sunken p-4 text-sm sm:grid-cols-2">
+              <dl className="grid grid-cols-1 gap-3 rounded-xl bg-surface-sunken/70 p-4 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-xs font-medium text-content-tertiary">Template</dt>
-                  <dd className="mt-0.5 font-mono text-xs text-content-primary">
+                  <dd className="mt-0.5 text-xs text-content-primary">
                     {detailData.broadcast.templateKey}
                   </dd>
                 </div>
@@ -1205,7 +1481,7 @@ export function BroadcastsClient() {
                     {detailData.broadcast.filters?.attributes &&
                     Object.keys(detailData.broadcast.filters.attributes).length > 0 ? (
                       Object.entries(detailData.broadcast.filters.attributes).map(([k, v]) => (
-                        <Badge key={k} tone="neutral" className="font-mono">
+                        <Badge key={k} tone="neutral">
                           {k}={String(v)}
                         </Badge>
                       ))
@@ -1224,23 +1500,21 @@ export function BroadcastsClient() {
                     No engagement events recorded yet for this broadcast.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto rounded-lg border border-border-subtle">
+                  <div className="overflow-x-auto">
                     <Table>
                       <TableHead>
                         <TableRow>
-                          <TableHeaderCell className="pl-3">Template</TableHeaderCell>
+                          <TableHeaderCell>Template</TableHeaderCell>
                           <TableHeaderCell className="text-right">Delivered</TableHeaderCell>
                           <TableHeaderCell className="text-right">Opens</TableHeaderCell>
                           <TableHeaderCell className="text-right">Clicks</TableHeaderCell>
-                          <TableHeaderCell className="pr-3 text-right">Bounces</TableHeaderCell>
+                          <TableHeaderCell className="text-right">Bounces</TableHeaderCell>
                         </TableRow>
                       </TableHead>
                       <TableBody>
                         {detailData.funnel.map((step) => (
                           <TableRow key={step.templateKey}>
-                            <TableCell className="pl-3 font-mono text-xs">
-                              {step.templateKey}
-                            </TableCell>
+                            <TableCell className="text-xs">{step.templateKey}</TableCell>
                             <TableCell className="text-right tabular-nums">
                               {formatNumber(step.deliveries)}
                             </TableCell>
@@ -1252,7 +1526,7 @@ export function BroadcastsClient() {
                               {formatNumber(step.clicks)} (
                               {formatPercent(step.clickRate, { isRatio: true })})
                             </TableCell>
-                            <TableCell className="pr-3 text-right tabular-nums">
+                            <TableCell className="text-right tabular-nums">
                               {formatNumber(step.bounces)}
                             </TableCell>
                           </TableRow>
@@ -1266,7 +1540,7 @@ export function BroadcastsClient() {
               {detailData.broadcast.status === "scheduled" && (
                 <div className="flex items-center justify-between gap-4 pt-4 hairline-t">
                   <p className="text-xs text-content-secondary">
-                    Cancelling removes the EventBridge Scheduler rule before it triggers.
+                    Cancelling removes the scheduled delivery before it triggers.
                   </p>
                   <Button
                     variant="danger"
@@ -1286,15 +1560,15 @@ export function BroadcastsClient() {
       <Dialog
         open={cancelTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setCancelTarget(null);
+          if (!open && !cancelling) setCancelTarget(null);
         }}
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Cancel scheduled broadcast</DialogTitle>
             <DialogDescription>
-              This deletes the EventBridge Scheduler rule for{" "}
-              <span className="font-mono text-content-primary">{cancelTarget?.broadcastId}</span>{" "}
+              This deletes the scheduled delivery for{" "}
+              <span className="font-medium text-content-primary">{cancelTarget?.broadcastId}</span>{" "}
               and marks it cancelled. Subscribers will not receive this email.
             </DialogDescription>
           </DialogHeader>

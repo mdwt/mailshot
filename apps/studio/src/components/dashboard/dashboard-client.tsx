@@ -23,11 +23,13 @@ import {
   type BadgeTone,
   Button,
   EmptyState,
+  InfoTooltip,
   PageHeader,
   Skeleton,
   StatStrip,
   type StatStripItem,
 } from "@/components/ui";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { cn, formatNumber, formatPercent, formatRelativeTime } from "@/lib/utils";
 
 const BOUNCE_WARN_RATIO = 0.05;
@@ -87,15 +89,12 @@ function getRateTone(
 
 function DashboardSkeleton() {
   return (
-    <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading dashboard">
-      <div className="flex flex-col gap-4 pb-6 hairline-b sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-2">
-          <Skeleton className="h-7 w-36" />
-          <Skeleton className="h-4 w-72" />
-        </div>
+    <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading overview">
+      <div className="flex flex-col gap-3 pb-4 hairline-b sm:flex-row sm:items-center sm:justify-between">
+        <Skeleton className="h-7 w-32" />
         <div className="flex items-center gap-2">
-          <Skeleton className="h-9 w-24 rounded-lg" />
-          <Skeleton className="h-9 w-28 rounded-lg" />
+          <Skeleton className="h-8.5 w-24 rounded-lg" />
+          <Skeleton className="h-8.5 w-28 rounded-lg" />
         </div>
       </div>
 
@@ -123,17 +122,18 @@ function DashboardSkeleton() {
             <Skeleton className="h-5 w-44" />
             <Skeleton className="h-44 w-full rounded-xl" />
           </div>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2">
             <Skeleton className="h-5 w-36" />
-            <Skeleton className="h-24 w-full rounded-xl" />
-            <Skeleton className="h-24 w-full rounded-xl" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
           </div>
         </div>
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3">
           <Skeleton className="h-5 w-36" />
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
         </div>
       </div>
     </div>
@@ -141,30 +141,10 @@ function DashboardSkeleton() {
 }
 
 const WORKSPACE_LINKS = [
-  {
-    href: "/studio",
-    title: "Email studio",
-    description: "Design templates with Liquid previews and AI assistance.",
-    icon: Mail,
-  },
-  {
-    href: "/broadcasts",
-    title: "Broadcasts",
-    description: "Send or schedule one-off campaigns to tagged segments.",
-    icon: Send,
-  },
-  {
-    href: "/subscribers",
-    title: "Subscribers",
-    description: "Inspect profiles, tags, engagement events, and suppressions.",
-    icon: Users,
-  },
-  {
-    href: "/analytics",
-    title: "Analytics",
-    description: "Compare template funnels, A/B variants, and top clicked links.",
-    icon: BarChart3,
-  },
+  { href: "/studio", title: "Email studio", icon: Mail },
+  { href: "/broadcasts", title: "Broadcasts", icon: Send },
+  { href: "/subscribers", title: "Subscribers", icon: Users },
+  { href: "/analytics", title: "Analytics", icon: BarChart3 },
 ] as const;
 
 export function DashboardClient() {
@@ -174,6 +154,7 @@ export function DashboardClient() {
   const [fetchError, setFetchError] = React.useState<string | null>(null);
 
   const loadDashboard = React.useCallback(async (isRefresh = false) => {
+    const toastId = isRefresh ? toast.loading("Refreshing overview…") : undefined;
     if (isRefresh) {
       setRefreshing(true);
     } else {
@@ -182,19 +163,23 @@ export function DashboardClient() {
     setFetchError(null);
 
     try {
-      const res = await fetch("/api/dashboard", { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(`Dashboard request failed (${res.status})`);
-      }
-      const json = (await res.json()) as DashboardResponse;
+      const json = await studioFetch<DashboardResponse>(
+        "/api/dashboard",
+        { cache: "no-store" },
+        "load dashboard overview",
+      );
       setData(json);
-      if (isRefresh) {
-        toast.success("Dashboard refreshed", { duration: 4000 });
+      if (toastId !== undefined) {
+        toast.success("Overview refreshed", { id: toastId });
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Unable to load dashboard data.";
+      const message = formatFriendlyError(err, "load dashboard overview");
       setFetchError(message);
-      toast.error(message, { duration: 4000 });
+      if (toastId !== undefined) {
+        toast.error(message, { id: toastId });
+      } else {
+        toast.error(message);
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -214,10 +199,15 @@ export function DashboardClient() {
       <div className="flex flex-col gap-6">
         <PageHeader
           title="Overview"
-          description="Monitor workflows, broadcasts, and deliverability."
+          info="Live delivery metrics, active workflows, broadcasts, and AWS stack health."
           action={
-            <Button variant="primary" iconSide="left" onClick={() => void loadDashboard(true)}>
-              <RefreshCw className="size-4 shrink-0" aria-hidden="true" />
+            <Button
+              variant="primary"
+              iconSide="left"
+              loading={refreshing}
+              onClick={() => void loadDashboard(true)}
+            >
+              {!refreshing && <RefreshCw className="size-4 shrink-0" aria-hidden="true" />}
               Retry
             </Button>
           }
@@ -226,7 +216,11 @@ export function DashboardClient() {
           title="Unable to load overview"
           description={fetchError}
           action={
-            <Button variant="secondary" onClick={() => void loadDashboard(true)}>
+            <Button
+              variant="secondary"
+              loading={refreshing}
+              onClick={() => void loadDashboard(true)}
+            >
               Try again
             </Button>
           }
@@ -236,10 +230,10 @@ export function DashboardClient() {
   }
 
   const dashboard = data!;
-  const modeLabel = dashboard.mode === "local" ? "Local mode" : "Cloud mode";
-  const headerSubtitle = dashboard.configured
-    ? `${dashboard.stackName ?? "AWS stack"} · ${dashboard.region} · ${modeLabel}`
-    : `${modeLabel} · AWS stack not configured yet`;
+  const modeLabel = dashboard.mode === "local" ? "local mode" : "cloud mode";
+  const headerInfo = dashboard.configured
+    ? `Connected to ${dashboard.stackName ?? "your AWS stack"} in ${dashboard.region} (${modeLabel}).`
+    : `Running in ${modeLabel}. Connect your AWS stack in Settings to unlock live metrics.`;
 
   const totalActiveExecutions = dashboard.sequences.reduce(
     (sum, seq) => sum + (seq.activeExecutionCount ?? 0),
@@ -302,7 +296,16 @@ export function DashboardClient() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Overview"
-        description={headerSubtitle}
+        info={headerInfo}
+        badge={
+          dashboard.configured && dashboard.stackName ? (
+            <Badge tone="neutral">{dashboard.region}</Badge>
+          ) : (
+            <Badge tone={dashboard.mode === "local" ? "accent" : "neutral"}>
+              {dashboard.mode === "local" ? "Local" : "Cloud"}
+            </Badge>
+          )
+        }
         action={
           <>
             <Button
@@ -333,10 +336,10 @@ export function DashboardClient() {
       {!dashboard.configured && (
         <section
           aria-label="AWS stack setup required"
-          className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface-sunken px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+          className="flex flex-col gap-4 rounded-xl bg-surface-sunken/75 p-5 sm:flex-row sm:items-center sm:justify-between"
         >
           <div className="flex min-w-0 flex-col gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge tone="warning">Setup required</Badge>
               <h2 className="text-sm font-semibold text-content-primary">
                 Connect your AWS stack to unlock live metrics
@@ -349,12 +352,9 @@ export function DashboardClient() {
             {dashboard.missing.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {dashboard.missing.map((envVar) => (
-                  <code
-                    key={envVar}
-                    className="rounded-md bg-surface-page px-2 py-0.5 text-xs text-content-secondary ring-1 ring-inset ring-border-subtle"
-                  >
+                  <Badge key={envVar} tone="neutral">
                     {envVar}
-                  </code>
+                  </Badge>
                 ))}
               </div>
             )}
@@ -373,7 +373,7 @@ export function DashboardClient() {
       {dashboard.configured && dashboard.partialErrors.length > 0 && (
         <div
           role="status"
-          className="flex items-start gap-2.5 rounded-lg bg-warning-soft px-3.5 py-2.5 text-sm text-warning"
+          className="flex items-start gap-2.5 rounded-xl bg-warning-soft/80 px-4 py-3 text-sm text-warning"
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <div className="flex min-w-0 flex-col gap-0.5">
@@ -381,7 +381,7 @@ export function DashboardClient() {
               Some AWS sources could not be loaded ({dashboard.partialErrors.length})
             </p>
             <p className="text-xs text-content-secondary">
-              {dashboard.partialErrors.map((e) => `${e.source}: ${e.message}`).join(" · ")}
+              {dashboard.partialErrors.map((e) => `${e.source}: ${e.message}`).join("; ")}
             </p>
           </div>
         </div>
@@ -409,10 +409,17 @@ export function DashboardClient() {
                 <Badge tone="neutral">Unavailable</Badge>
               )}
             </div>
-            <p className="text-xs text-content-tertiary tabular-nums">
-              {ses
-                ? `${formatNumber(ses.identities.length)} verified ${ses.identities.length === 1 ? "identity" : "identities"}`
-                : "Check SES permissions"}
+            <p className="text-xs text-content-tertiary">
+              {ses ? (
+                <Link
+                  href="/settings"
+                  className="transition-colors hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  Manage identities in Settings
+                </Link>
+              ) : (
+                "Check SES permissions"
+              )}
             </p>
           </div>
 
@@ -421,7 +428,7 @@ export function DashboardClient() {
             <div className="flex items-baseline justify-between gap-2">
               <p className="text-xs font-medium text-content-tertiary">24h send quota</p>
               <p className="text-xs text-content-tertiary tabular-nums">
-                {ses ? `${ses.maxSendRate}/sec` : "—"}
+                {ses ? `${formatNumber(ses.maxSendRate)}/sec` : "—"}
               </p>
             </div>
             <p className="text-sm font-medium text-content-primary tabular-nums">
@@ -449,7 +456,13 @@ export function DashboardClient() {
 
           {/* Bounce & Complaint Rates */}
           <div className="flex min-w-0 flex-col gap-1.5">
-            <p className="text-xs font-medium text-content-tertiary">Deliverability health</p>
+            <div className="flex items-center gap-1">
+              <p className="text-xs font-medium text-content-tertiary">Deliverability health</p>
+              <InfoTooltip
+                content="AWS SES pauses sending when bounce rates reach 5.0% or complaint rates reach 0.10%."
+                label="About deliverability health limits"
+              />
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={stats ? bounceTone : "neutral"}>
                 Bounce {stats ? formatPercent(bounceRate, { isRatio: true, decimals: 2 }) : "—"}
@@ -459,9 +472,6 @@ export function DashboardClient() {
                 {stats ? formatPercent(complaintRate, { isRatio: true, decimals: 2 }) : "—"}
               </Badge>
             </div>
-            <p className="text-xs text-content-tertiary">
-              AWS pause limits: 5.0% bounce · 0.1% complaint
-            </p>
           </div>
 
           {/* CloudFormation Stack */}
@@ -474,11 +484,11 @@ export function DashboardClient() {
             </div>
             <p
               title={dashboard.stack?.stackName ?? dashboard.stackName ?? undefined}
-              className="truncate font-mono text-xs text-content-tertiary"
+              className="truncate text-xs text-content-tertiary"
             >
               {dashboard.stack?.stackName ?? dashboard.stackName ?? "—"}
               {dashboard.stack?.lastUpdatedTime
-                ? ` · ${formatRelativeTime(dashboard.stack.lastUpdatedTime)}`
+                ? `, updated ${formatRelativeTime(dashboard.stack.lastUpdatedTime)}`
                 : ""}
             </p>
           </div>
@@ -487,7 +497,7 @@ export function DashboardClient() {
 
       {/* Asymmetric two-column content area */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1.45fr_1fr]">
-        {/* Left column: Sparkline + Active workflows */}
+        {/* Left column: Sparkline + Active workflows hairline list */}
         <div className="flex min-w-0 flex-col gap-8">
           {dashboard.configured && <DeliverySparkline data={dashboard.timeSeries} />}
 
@@ -517,7 +527,7 @@ export function DashboardClient() {
                 description={
                   dashboard.configured
                     ? "Deploy your first sequence to start automating lifecycle emails."
-                    : "No sequence definitions were found in this workspace yet. Create one in workflows or connect your AWS stack."
+                    : "No sequence definitions were found in this workspace yet."
                 }
                 action={
                   <Button variant="secondary" size="sm" asChild>
@@ -526,7 +536,7 @@ export function DashboardClient() {
                 }
               />
             ) : (
-              <div className="flex flex-col gap-2.5">
+              <ul role="list" className="divide-y divide-border-subtle hairline-t hairline-b">
                 {dashboard.sequences.map((seq) => {
                   const delivered = seq.counters.deliveryCount;
                   const openRate = delivered > 0 ? seq.counters.openCount / delivered : 0;
@@ -534,14 +544,13 @@ export function DashboardClient() {
                   const localMatch = localById.get(seq.sequenceId);
 
                   return (
-                    <Link
-                      key={seq.sequenceId}
-                      href={`/sequences/${encodeURIComponent(seq.sequenceId)}`}
-                      className="group flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-raised p-4 transition-[border-color,background-color] duration-150 ease-out hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                    >
-                      <div className="flex items-start justify-between gap-3">
+                    <li key={seq.sequenceId}>
+                      <Link
+                        href={`/sequences/${encodeURIComponent(seq.sequenceId)}`}
+                        className="group -mx-2 flex flex-col gap-2.5 rounded-lg px-2 py-3.5 transition-colors duration-100 hover:bg-surface-hover/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                      >
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="truncate font-mono text-sm font-medium text-content-primary">
+                          <span className="truncate text-sm font-medium text-content-primary group-hover:text-accent">
                             {seq.sequenceId}
                           </span>
                           <Badge tone={seq.activeExecutionCount > 0 ? "accent" : "neutral"}>
@@ -549,84 +558,84 @@ export function DashboardClient() {
                           </Badge>
                           {localMatch && <Badge tone="neutral">Synced locally</Badge>}
                         </div>
-                        <ChevronRight
-                          className="mt-0.5 size-4 shrink-0 text-content-tertiary transition-[transform,color] duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-content-primary"
-                          aria-hidden="true"
-                        />
-                      </div>
 
-                      <div className="grid grid-cols-3 gap-4 pt-1 hairline-t sm:grid-cols-4">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-xs text-content-tertiary">Delivered</span>
-                          <span className="text-sm font-medium text-content-primary tabular-nums">
-                            {formatNumber(delivered, true)}
-                          </span>
+                        <div className="flex shrink-0 items-center justify-between gap-5 sm:justify-end">
+                          <dl className="flex items-center gap-5 text-xs tabular-nums">
+                            <div className="flex flex-col sm:items-end">
+                              <dt className="text-content-tertiary">Delivered</dt>
+                              <dd className="font-medium text-content-primary">
+                                {formatNumber(delivered, true)}
+                              </dd>
+                            </div>
+                            <div className="flex flex-col sm:items-end">
+                              <dt className="text-content-tertiary">Open</dt>
+                              <dd className="font-medium text-content-primary">
+                                {formatPercent(openRate, { isRatio: true })}
+                              </dd>
+                            </div>
+                            <div className="flex flex-col sm:items-end">
+                              <dt className="text-content-tertiary">Click</dt>
+                              <dd className="font-medium text-content-primary">
+                                {formatPercent(clickRate, { isRatio: true })}
+                              </dd>
+                            </div>
+                            <div className="hidden flex-col sm:flex sm:items-end">
+                              <dt className="text-content-tertiary">Templates</dt>
+                              <dd className="font-medium text-content-primary">
+                                {formatNumber(seq.templateKeys.length)}
+                              </dd>
+                            </div>
+                          </dl>
+                          <ChevronRight
+                            className="size-4 shrink-0 text-content-tertiary transition-[transform,color] duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-content-primary"
+                            aria-hidden="true"
+                          />
                         </div>
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-xs text-content-tertiary">Open rate</span>
-                          <span className="text-sm font-medium text-content-primary tabular-nums">
-                            {formatPercent(openRate, { isRatio: true })}
-                          </span>
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-xs text-content-tertiary">Click rate</span>
-                          <span className="text-sm font-medium text-content-primary tabular-nums">
-                            {formatPercent(clickRate, { isRatio: true })}
-                          </span>
-                        </div>
-                        <div className="hidden flex-col gap-0.5 sm:flex">
-                          <span className="text-xs text-content-tertiary">Templates</span>
-                          <span className="text-sm font-medium text-content-primary tabular-nums">
-                            {formatNumber(seq.templateKeys.length)}
-                          </span>
-                        </div>
-                      </div>
-                    </Link>
+                      </Link>
+                    </li>
                   );
                 })}
 
                 {localOnlySequences.map((local) => (
-                  <Link
-                    key={`local-${local.id}`}
-                    href={`/sequences/${encodeURIComponent(local.id)}`}
-                    className="group flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-surface-raised p-4 transition-[border-color] duration-150 ease-out hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="truncate font-mono text-sm font-medium text-content-primary">
-                          {local.id}
-                        </span>
-                        <Badge tone={local.error ? "danger" : "neutral"}>
-                          {local.error ? "Config error" : "Local only"}
-                        </Badge>
-                        {local.transactional && <Badge tone="neutral">Transactional</Badge>}
-                      </div>
-                      <ChevronRight
-                        className="mt-0.5 size-4 shrink-0 text-content-tertiary transition-[transform,color] duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-content-primary"
-                        aria-hidden="true"
-                      />
-                    </div>
-                    {local.error ? (
-                      <p className="text-xs text-danger">{local.error}</p>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-content-secondary tabular-nums">
-                        <span>
-                          {local.stepCount} {local.stepCount === 1 ? "step" : "steps"}
-                        </span>
-                        <span>
-                          {local.templateCount}{" "}
-                          {local.templateCount === 1 ? "template" : "templates"}
-                        </span>
-                        {local.triggerDetailType && (
-                          <span className="truncate font-mono text-content-tertiary">
-                            {local.triggerDetailType}
+                  <li key={`local-${local.id}`}>
+                    <Link
+                      href={`/sequences/${encodeURIComponent(local.id)}`}
+                      className="group -mx-2 flex flex-col gap-2 rounded-lg px-2 py-3.5 transition-colors duration-100 hover:bg-surface-hover/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                    >
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-medium text-content-primary group-hover:text-accent">
+                            {local.id}
                           </span>
-                        )}
+                          <Badge tone={local.error ? "danger" : "neutral"}>
+                            {local.error ? "Config error" : "Local only"}
+                          </Badge>
+                          {local.transactional && <Badge tone="neutral">Transactional</Badge>}
+                        </div>
+                        {local.error && <p className="text-xs text-danger">{local.error}</p>}
                       </div>
-                    )}
-                  </Link>
+
+                      <div className="flex shrink-0 items-center justify-between gap-4 sm:justify-end">
+                        {!local.error && (
+                          <div className="flex items-center gap-4 text-xs text-content-secondary tabular-nums">
+                            <span>
+                              {local.stepCount} {local.stepCount === 1 ? "step" : "steps"}
+                            </span>
+                            <span>
+                              {local.templateCount}{" "}
+                              {local.templateCount === 1 ? "template" : "templates"}
+                            </span>
+                          </div>
+                        )}
+                        <ChevronRight
+                          className="size-4 shrink-0 text-content-tertiary transition-[transform,color] duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-content-primary"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </Link>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </section>
         </div>
@@ -672,7 +681,7 @@ export function DashboardClient() {
                     <li key={broadcast.broadcastId}>
                       <Link
                         href="/broadcasts"
-                        className="group flex flex-col gap-1.5 py-3.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                        className="group -mx-2 flex flex-col gap-1.5 rounded-lg px-2 py-3 transition-colors duration-100 hover:bg-surface-hover/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <p className="min-w-0 truncate text-sm font-medium text-content-primary group-hover:text-accent">
@@ -703,7 +712,7 @@ export function DashboardClient() {
             )}
           </section>
 
-          <section aria-label="Workspace shortcuts" className="flex flex-col gap-3 pt-2">
+          <section aria-label="Workspace shortcuts" className="flex flex-col gap-3">
             <h2 className="text-sm font-semibold text-content-primary">Jump to</h2>
             <ul role="list" className="divide-y divide-border-subtle hairline-t hairline-b">
               {WORKSPACE_LINKS.map((item) => {
@@ -712,20 +721,17 @@ export function DashboardClient() {
                   <li key={item.href}>
                     <Link
                       href={item.href}
-                      className="group flex items-center justify-between gap-3 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      className="group -mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-100 hover:bg-surface-hover/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
-                      <div className="flex min-w-0 items-start gap-3">
+                      <span className="flex min-w-0 items-center gap-2.5">
                         <Icon
-                          className="mt-0.5 size-4 shrink-0 text-content-tertiary group-hover:text-accent"
+                          className="size-4 shrink-0 text-content-tertiary group-hover:text-accent"
                           aria-hidden="true"
                         />
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <p className="text-sm font-medium text-content-primary">{item.title}</p>
-                          <p className="text-xs text-pretty text-content-secondary">
-                            {item.description}
-                          </p>
-                        </div>
-                      </div>
+                        <span className="truncate text-sm font-medium text-content-primary">
+                          {item.title}
+                        </span>
+                      </span>
                       <ChevronRight
                         className="size-4 shrink-0 text-content-tertiary transition-[transform,color] duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-content-primary"
                         aria-hidden="true"

@@ -2,15 +2,24 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { AlertTriangle, Download, ExternalLink, Settings } from "lucide-react";
+import { AlertTriangle, Download, ExternalLink, RefreshCw, Settings } from "lucide-react";
 import { toast } from "sonner";
+import type { LinkClickStat } from "@mailshot/sdk/admin";
 import { EngagementChart } from "./engagement-chart";
 import { ReputationPanel } from "./reputation-panel";
-import type { AnalyticsFunnelRow, AnalyticsRangeDays, AnalyticsResponse } from "./types";
+import type {
+  AnalyticsFunnelRow,
+  AnalyticsRangeDays,
+  AnalyticsResponse,
+  FunnelSortField,
+  LinksSortField,
+  SortDirection,
+} from "./types";
 import {
   Badge,
   Button,
   EmptyState,
+  InfoTooltip,
   PageHeader,
   Select,
   SelectContent,
@@ -23,17 +32,17 @@ import {
   Skeleton,
   StatStrip,
   type StatStripItem,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableHeaderCell,
-  TableRow,
   Tabs,
   TabsList,
   TabsTrigger,
 } from "@/components/ui";
+import {
+  DataTable,
+  type DataTableColumnDef,
+  type OnChangeFn,
+  type SortingState,
+} from "@/components/ui/data-table";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { cn, formatNumber, formatPercent } from "@/lib/utils";
 
 const RANGE_OPTIONS: Array<{ value: AnalyticsRangeDays; label: string }> = [
@@ -41,68 +50,6 @@ const RANGE_OPTIONS: Array<{ value: AnalyticsRangeDays; label: string }> = [
   { value: 30, label: "30d" },
   { value: 90, label: "90d" },
 ];
-
-interface VariantAnnotation {
-  groupKey: string;
-  variantLabel: string;
-  isLeading: boolean;
-}
-
-/**
- * Identify A/B sibling templates sharing a normalized prefix
- * (e.g. `onboarding/welcome-a` and `onboarding/welcome-b`, or `step-v1` / `step-v2`)
- * and highlight the leading variant by click rate (tie-breaking on open rate).
- */
-function annotateAbVariants(rows: AnalyticsFunnelRow[]): Map<string, VariantAnnotation> {
-  const variantPattern = /^(.+?)(?:[-_](?:variant[-_]?)?)(v?[1-9]|[a-d])$/i;
-  const groups = new Map<string, Array<{ row: AnalyticsFunnelRow; variantLabel: string }>>();
-
-  for (const row of rows) {
-    const match = row.templateKey.match(variantPattern);
-    if (!match) continue;
-    const prefix = match[1].toLowerCase();
-    const variantLabel = match[2].toUpperCase();
-    const bucket = groups.get(prefix) ?? [];
-    bucket.push({ row, variantLabel });
-    groups.set(prefix, bucket);
-  }
-
-  const annotations = new Map<string, VariantAnnotation>();
-
-  for (const [groupKey, members] of groups.entries()) {
-    if (members.length < 2) continue;
-
-    const scored = members
-      .filter((m) => m.row.deliveries > 0)
-      .sort((a, b) => {
-        if (b.row.clickRate !== a.row.clickRate) {
-          return b.row.clickRate - a.row.clickRate;
-        }
-        return b.row.openRate - a.row.openRate;
-      });
-
-    let leaderKey: string | null = null;
-    if (scored.length >= 2) {
-      const first = scored[0].row;
-      const second = scored[1].row;
-      if (first.clickRate > second.clickRate || first.openRate > second.openRate) {
-        leaderKey = first.templateKey;
-      }
-    } else if (scored.length === 1) {
-      leaderKey = scored[0].row.templateKey;
-    }
-
-    for (const member of members) {
-      annotations.set(member.row.templateKey, {
-        groupKey,
-        variantLabel: member.variantLabel,
-        isLeading: member.row.templateKey === leaderKey,
-      });
-    }
-  }
-
-  return annotations;
-}
 
 function escapeCsvCell(value: string | number | undefined | null): string {
   const str = value === null || value === undefined ? "" : String(value);
@@ -130,7 +77,7 @@ function buildAnalyticsCsv(data: AnalyticsResponse): string {
     ].join(","),
   );
 
-  for (const row of data.funnel) {
+  for (const row of data.funnelPage.items) {
     lines.push(
       [
         row.templateKey,
@@ -176,15 +123,12 @@ function buildAnalyticsCsv(data: AnalyticsResponse): string {
 function AnalyticsSkeleton() {
   return (
     <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading analytics">
-      <div className="flex flex-col gap-4 pb-6 hairline-b sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-2">
-          <Skeleton className="h-7 w-32" />
-          <Skeleton className="h-4 w-72" />
-        </div>
+      <div className="flex flex-col gap-3 pb-4 hairline-b sm:flex-row sm:items-center sm:justify-between">
+        <Skeleton className="h-7 w-32" />
         <div className="flex flex-wrap items-center gap-2">
-          <Skeleton className="h-9 w-36 rounded-lg" />
-          <Skeleton className="h-9 w-48 rounded-lg" />
-          <Skeleton className="h-9 w-28 rounded-lg" />
+          <Skeleton className="h-8.5 w-32 rounded-lg" />
+          <Skeleton className="h-8.5 w-48 rounded-lg" />
+          <Skeleton className="h-8.5 w-28 rounded-lg" />
         </div>
       </div>
 
@@ -215,50 +159,187 @@ function AnalyticsSkeleton() {
 export function AnalyticsClient() {
   const [days, setDays] = React.useState<AnalyticsRangeDays>(30);
   const [selectedSource, setSelectedSource] = React.useState<string>("all");
+
+  // Server-driven funnel table state
+  const [funnelPage, setFunnelPage] = React.useState(1);
+  const [funnelPageSize, setFunnelPageSize] = React.useState(10);
+  const [funnelSearchInput, setFunnelSearchInput] = React.useState("");
+  const [funnelQuery, setFunnelQuery] = React.useState("");
+  const [funnelSorting, setFunnelSorting] = React.useState<SortingState>([
+    { id: "deliveries", desc: true },
+  ]);
+
+  // Server-driven links table state
+  const [linksPage, setLinksPage] = React.useState(1);
+  const [linksPageSize, setLinksPageSize] = React.useState(10);
+  const [linksSearchInput, setLinksSearchInput] = React.useState("");
+  const [linksQuery, setLinksQuery] = React.useState("");
+  const [linksSorting, setLinksSorting] = React.useState<SortingState>([
+    { id: "clicks", desc: true },
+  ]);
+
   const [data, setData] = React.useState<AnalyticsResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
+  const [isFetching, setIsFetching] = React.useState(false);
+  const [manualRefreshing, setManualRefreshing] = React.useState(false);
   const [fetchError, setFetchError] = React.useState<string | null>(null);
   const hasDataRef = React.useRef(false);
+  const abortRef = React.useRef<AbortController | null>(null);
+
+  // Debounce funnel search
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFunnelQuery((prev) => {
+        if (prev !== funnelSearchInput) {
+          setFunnelPage(1);
+        }
+        return funnelSearchInput;
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [funnelSearchInput]);
+
+  // Debounce links search
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setLinksQuery((prev) => {
+        if (prev !== linksSearchInput) {
+          setLinksPage(1);
+        }
+        return linksSearchInput;
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [linksSearchInput]);
+
+  const funnelSortBy: FunnelSortField =
+    (funnelSorting[0]?.id as FunnelSortField | undefined) ?? "deliveries";
+  const funnelSortDir: SortDirection = funnelSorting[0]?.desc === false ? "asc" : "desc";
+
+  const linksSortBy: LinksSortField =
+    (linksSorting[0]?.id as LinksSortField | undefined) ?? "clicks";
+  const linksSortDir: SortDirection = linksSorting[0]?.desc === false ? "asc" : "desc";
 
   const fetchAnalytics = React.useCallback(
-    async (nextDays: AnalyticsRangeDays, nextSource: string, hasExistingData: boolean) => {
-      if (hasExistingData) {
-        setRefreshing(true);
+    async (options?: { manual?: boolean }) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const isManual = Boolean(options?.manual);
+      const toastId = isManual ? toast.loading("Refreshing analytics…") : undefined;
+
+      if (hasDataRef.current) {
+        setIsFetching(true);
       } else {
         setLoading(true);
       }
+      if (isManual) setManualRefreshing(true);
       setFetchError(null);
 
       try {
-        const params = new URLSearchParams({ days: String(nextDays) });
-        if (nextSource !== "all") {
-          params.set("sequenceId", nextSource);
-        }
-        const res = await fetch(`/api/analytics?${params.toString()}`, {
-          cache: "no-store",
+        const params = new URLSearchParams({
+          days: String(days),
+          funnelPage: String(funnelPage),
+          funnelPageSize: String(funnelPageSize),
+          funnelSortBy,
+          funnelSortDir,
+          linksPage: String(linksPage),
+          linksPageSize: String(linksPageSize),
+          linksSortBy,
+          linksSortDir,
         });
-        if (!res.ok) {
-          throw new Error(`Analytics request failed (${res.status})`);
+        if (selectedSource !== "all") {
+          params.set("sequenceId", selectedSource);
         }
-        const json = (await res.json()) as AnalyticsResponse;
+        if (funnelQuery.trim()) {
+          params.set("funnelQuery", funnelQuery.trim());
+        }
+        if (linksQuery.trim()) {
+          params.set("linksQuery", linksQuery.trim());
+        }
+
+        const json = await studioFetch<AnalyticsResponse>(
+          `/api/analytics?${params.toString()}`,
+          { cache: "no-store", signal: controller.signal },
+          "load analytics",
+        );
+
         hasDataRef.current = true;
         setData(json);
+        if (toastId !== undefined) {
+          toast.success("Analytics refreshed", { id: toastId });
+        }
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Unable to load analytics.";
+        if (err instanceof DOMException && err.name === "AbortError") {
+          if (toastId !== undefined) toast.dismiss(toastId);
+          return;
+        }
+        const message = formatFriendlyError(err, "load analytics");
         setFetchError(message);
-        toast.error(message, { duration: 4000 });
+        if (toastId !== undefined) {
+          toast.error(message, { id: toastId });
+        } else {
+          toast.error(message);
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (abortRef.current === controller) {
+          setLoading(false);
+          setIsFetching(false);
+          setManualRefreshing(false);
+        }
       }
     },
-    [],
+    [
+      days,
+      selectedSource,
+      funnelPage,
+      funnelPageSize,
+      funnelQuery,
+      funnelSortBy,
+      funnelSortDir,
+      linksPage,
+      linksPageSize,
+      linksQuery,
+      linksSortBy,
+      linksSortDir,
+    ],
   );
 
   React.useEffect(() => {
-    void fetchAnalytics(days, selectedSource, hasDataRef.current);
-  }, [days, selectedSource, fetchAnalytics]);
+    void fetchAnalytics();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [fetchAnalytics]);
+
+  const handleDaysChange = (nextDays: AnalyticsRangeDays) => {
+    setDays(nextDays);
+    setFunnelPage(1);
+    setLinksPage(1);
+  };
+
+  const handleSourceChange = (nextSource: string) => {
+    setSelectedSource(nextSource);
+    setFunnelPage(1);
+    setLinksPage(1);
+  };
+
+  const handleFunnelSortingChange: OnChangeFn<SortingState> = React.useCallback((updater) => {
+    setFunnelSorting((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      return next.length > 0 ? next : [{ id: "deliveries", desc: true }];
+    });
+    setFunnelPage(1);
+  }, []);
+
+  const handleLinksSortingChange: OnChangeFn<SortingState> = React.useCallback((updater) => {
+    setLinksSorting((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      return next.length > 0 ? next : [{ id: "clicks", desc: true }];
+    });
+    setLinksPage(1);
+  }, []);
 
   const handleExportCsv = React.useCallback(() => {
     if (!data || !data.configured) return;
@@ -276,17 +357,195 @@ export function AnalyticsClient() {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    toast.success(`Exported ${filename}`, { duration: 4000 });
+    toast.success(`Exported ${filename}`);
   }, [data]);
 
-  const variantAnnotations = React.useMemo(
-    () => annotateAbVariants(data?.funnel ?? []),
-    [data?.funnel],
+  const totalLinkClicks = data?.totalLinkClicks ?? 0;
+
+  const funnelColumns = React.useMemo<DataTableColumnDef<AnalyticsFunnelRow>[]>(
+    () => [
+      {
+        id: "templateKey",
+        accessorKey: "templateKey",
+        header: "Template",
+        enableSorting: true,
+        cell: ({ row }) => {
+          const item = row.original;
+          const isLeading = Boolean(item.isLeadingVariant);
+          return (
+            <div className="flex items-center gap-2 font-medium text-content-primary">
+              <span>{item.templateKey}</span>
+              {item.variantLabel && (
+                <Badge tone={isLeading ? "accent" : "neutral"}>
+                  {isLeading ? `Leading (${item.variantLabel})` : `Variant ${item.variantLabel}`}
+                </Badge>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: "subject",
+        accessorKey: "subject",
+        header: "Subject",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span
+            title={row.original.subject ?? undefined}
+            className="block max-w-[260px] truncate text-content-secondary"
+          >
+            {row.original.subject || "—"}
+          </span>
+        ),
+      },
+      {
+        id: "deliveries",
+        accessorKey: "deliveries",
+        header: "Delivered",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span className="font-medium tabular-nums">{formatNumber(row.original.deliveries)}</span>
+        ),
+      },
+      {
+        id: "opens",
+        accessorKey: "opens",
+        header: "Opens",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span className="text-content-secondary tabular-nums">
+            {formatNumber(row.original.opens)}
+          </span>
+        ),
+      },
+      {
+        id: "openRate",
+        accessorKey: "openRate",
+        header: "Open rate",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span className="font-medium tabular-nums">
+            {formatPercent(row.original.openRate, { isRatio: true })}
+          </span>
+        ),
+      },
+      {
+        id: "clicks",
+        accessorKey: "clicks",
+        header: "Clicks",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span className="text-content-secondary tabular-nums">
+            {formatNumber(row.original.clicks)}
+          </span>
+        ),
+      },
+      {
+        id: "clickRate",
+        accessorKey: "clickRate",
+        header: "Click rate",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span
+            className={cn(
+              "font-medium tabular-nums",
+              row.original.isLeadingVariant && "text-accent",
+            )}
+          >
+            {formatPercent(row.original.clickRate, { isRatio: true })}
+          </span>
+        ),
+      },
+      {
+        id: "bounces",
+        accessorKey: "bounces",
+        header: "Bounces",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span
+            className={cn(
+              "tabular-nums",
+              row.original.bounces > 0 ? "text-danger" : "text-content-tertiary",
+            )}
+          >
+            {formatNumber(row.original.bounces)}
+          </span>
+        ),
+      },
+    ],
+    [],
   );
 
-  const totalTopClicks = React.useMemo(
-    () => (data?.topLinks ?? []).reduce((sum, item) => sum + item.clicks, 0),
-    [data?.topLinks],
+  const linksColumns = React.useMemo<DataTableColumnDef<LinkClickStat>[]>(
+    () => [
+      {
+        id: "url",
+        accessorKey: "url",
+        header: "Destination URL",
+        enableSorting: true,
+        cell: ({ row }) => {
+          const url = row.original.url;
+          return (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={url}
+              className="inline-flex max-w-[300px] items-center gap-1.5 text-content-primary transition-colors hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <span className="truncate">{url}</span>
+              <ExternalLink
+                className="size-3.5 shrink-0 text-content-tertiary"
+                aria-hidden="true"
+              />
+            </a>
+          );
+        },
+      },
+      {
+        id: "clicks",
+        accessorKey: "clicks",
+        header: "Clicks",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span className="font-medium tabular-nums">{formatNumber(row.original.clicks)}</span>
+        ),
+      },
+      {
+        id: "uniqueSubscribers",
+        accessorKey: "uniqueSubscribers",
+        header: "Unique",
+        enableSorting: true,
+        meta: { align: "right" },
+        cell: ({ row }) => (
+          <span className="text-content-secondary tabular-nums">
+            {formatNumber(row.original.uniqueSubscribers)}
+          </span>
+        ),
+      },
+      {
+        id: "share",
+        header: "Share",
+        enableSorting: false,
+        meta: { align: "right" },
+        cell: ({ row }) => {
+          const share = totalLinkClicks > 0 ? row.original.clicks / totalLinkClicks : 0;
+          return (
+            <span className="text-content-secondary tabular-nums">
+              {formatPercent(share, { isRatio: true })}
+            </span>
+          );
+        },
+      },
+    ],
+    [totalLinkClicks],
   );
 
   if (loading && !data) {
@@ -298,7 +557,18 @@ export function AnalyticsClient() {
       <div className="flex flex-col gap-6">
         <PageHeader
           title="Analytics"
-          description="Engagement metrics, template funnels, and SES deliverability."
+          info="Engagement metrics, template funnels, top clicked links, and SES deliverability."
+          action={
+            <Button
+              variant="primary"
+              iconSide="left"
+              loading={manualRefreshing}
+              onClick={() => void fetchAnalytics({ manual: true })}
+            >
+              {!manualRefreshing && <RefreshCw className="size-4 shrink-0" aria-hidden="true" />}
+              Retry
+            </Button>
+          }
         />
         <EmptyState
           title="Unable to load analytics"
@@ -306,7 +576,8 @@ export function AnalyticsClient() {
           action={
             <Button
               variant="primary"
-              onClick={() => void fetchAnalytics(days, selectedSource, false)}
+              loading={manualRefreshing}
+              onClick={() => void fetchAnalytics({ manual: true })}
             >
               Try again
             </Button>
@@ -385,29 +656,32 @@ export function AnalyticsClient() {
   ];
 
   const canExport =
-    analytics.configured && (analytics.funnel.length > 0 || analytics.timeSeries.length > 0);
+    analytics.configured &&
+    (analytics.funnelPage.items.length > 0 || analytics.timeSeries.length > 0);
 
-  const scopeDescription = analytics.configured
+  const headerInfo = analytics.configured
     ? analytics.sequenceId
-      ? `Filtered to ${analytics.sequenceId} · ${analytics.period.startDate} to ${analytics.period.endDate}`
-      : `All workflows and broadcasts · ${analytics.period.startDate} to ${analytics.period.endDate}`
-    : "Connect your AWS stack to view delivery, engagement, and template funnel analytics.";
+      ? `Filtered to ${analytics.sequenceId} from ${analytics.period.startDate} to ${analytics.period.endDate}.`
+      : `All workflows and broadcasts from ${analytics.period.startDate} to ${analytics.period.endDate}.`
+    : "Connect your AWS stack in Settings to view delivery, engagement, and template funnel analytics.";
 
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-6",
-        refreshing && "opacity-75 transition-opacity duration-150 ease-out",
-      )}
-    >
+    <div className="flex flex-col gap-6">
       <PageHeader
         title="Analytics"
-        description={scopeDescription}
+        info={headerInfo}
+        badge={
+          analytics.configured ? (
+            <Badge tone="neutral">
+              {analytics.period.startDate} – {analytics.period.endDate}
+            </Badge>
+          ) : undefined
+        }
         action={
           <>
             <Tabs
               value={String(days)}
-              onValueChange={(value) => setDays(Number(value) as AnalyticsRangeDays)}
+              onValueChange={(value) => handleDaysChange(Number(value) as AnalyticsRangeDays)}
             >
               <TabsList aria-label="Date range">
                 {RANGE_OPTIONS.map((option) => (
@@ -421,7 +695,7 @@ export function AnalyticsClient() {
             <div className="w-52">
               <Select
                 value={selectedSource}
-                onValueChange={setSelectedSource}
+                onValueChange={handleSourceChange}
                 disabled={!analytics.configured}
               >
                 <SelectTrigger aria-label="Filter by workflow or broadcast">
@@ -460,6 +734,18 @@ export function AnalyticsClient() {
             </div>
 
             <Button
+              variant="secondary"
+              size="md"
+              iconSide="left"
+              loading={manualRefreshing}
+              disabled={!analytics.configured}
+              onClick={() => void fetchAnalytics({ manual: true })}
+            >
+              {!manualRefreshing && <RefreshCw className="size-4 shrink-0" aria-hidden="true" />}
+              Refresh
+            </Button>
+
+            <Button
               variant={analytics.configured ? "primary" : "secondary"}
               size="md"
               iconSide="left"
@@ -478,7 +764,7 @@ export function AnalyticsClient() {
           title="AWS stack not configured"
           description={
             analytics.error ??
-            "Configure your AWS stack environment variables in settings to inspect engagement charts, template funnels, and deliverability thresholds."
+            "Configure your AWS stack environment variables in Settings to inspect engagement charts, template funnels, and deliverability thresholds."
           }
           action={
             <Button variant="primary" size="md" iconSide="left" asChild>
@@ -494,7 +780,7 @@ export function AnalyticsClient() {
           {analytics.partialErrors.length > 0 && (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-lg bg-warning-soft px-3.5 py-2.5 text-sm text-warning"
+              className="flex items-start gap-2.5 rounded-xl bg-warning-soft/80 px-4 py-3 text-sm text-warning"
             >
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <div className="flex min-w-0 flex-col gap-0.5">
@@ -502,7 +788,7 @@ export function AnalyticsClient() {
                   Some analytics queries could not be loaded ({analytics.partialErrors.length})
                 </p>
                 <p className="text-xs text-content-secondary">
-                  {analytics.partialErrors.map((e) => `${e.source}: ${e.message}`).join(" · ")}
+                  {analytics.partialErrors.map((e) => `${e.source}: ${e.message}`).join("; ")}
                 </p>
               </div>
             </div>
@@ -523,174 +809,154 @@ export function AnalyticsClient() {
 
           <EngagementChart data={analytics.timeSeries} days={analytics.days} />
 
-          {/* Per-template funnel & A/B comparison table */}
+          {/* Per-template funnel & A/B comparison DataTable */}
           <section
-            aria-label="Per-template funnel and A/B comparison"
+            aria-label="Template funnel and A/B comparison"
             className="flex flex-col gap-3 pb-6 hairline-b"
           >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
                 <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
                   Template funnel and A/B comparison
                 </h2>
-                <p className="text-sm text-content-secondary">
-                  Per-template delivery, open, click, and bounce breakdown. Leading A/B variants are
-                  highlighted automatically.
-                </p>
+                <InfoTooltip
+                  content="Per-template delivery, open, click, and bounce breakdown. Leading A/B variants are highlighted automatically."
+                  label="About template funnel"
+                />
               </div>
               <span className="text-xs font-medium text-content-tertiary tabular-nums">
-                {formatNumber(analytics.funnel.length)}{" "}
-                {analytics.funnel.length === 1 ? "template" : "templates"}
+                {formatNumber(analytics.funnelPage.total)}{" "}
+                {analytics.funnelPage.total === 1 ? "template" : "templates"}
               </span>
             </div>
 
-            {analytics.funnel.length === 0 ? (
-              <EmptyState
-                title="No template funnel data yet"
-                description="Send a workflow or broadcast to populate per-template delivery, open, click, and A/B comparison metrics."
-              />
-            ) : (
-              <TableContainer>
-                <Table>
-                  <TableHead>
-                    <TableRow>
-                      <TableHeaderCell>Template</TableHeaderCell>
-                      <TableHeaderCell>Subject</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Delivered</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Opens</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Open rate</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Clicks</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Click rate</TableHeaderCell>
-                      <TableHeaderCell className="text-right">Bounces</TableHeaderCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {analytics.funnel.map((row) => {
-                      const variant = variantAnnotations.get(row.templateKey);
-                      const isLeading = Boolean(variant?.isLeading);
-
-                      return (
-                        <TableRow
-                          key={row.templateKey}
-                          className={cn(isLeading && "bg-accent-soft/35")}
-                        >
-                          <TableCell className="font-mono text-xs text-content-primary">
-                            <div className="flex items-center gap-2">
-                              <span>{row.templateKey}</span>
-                              {variant && (
-                                <Badge tone={isLeading ? "accent" : "neutral"}>
-                                  {isLeading
-                                    ? `Leading · ${variant.variantLabel}`
-                                    : `Variant ${variant.variantLabel}`}
-                                </Badge>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="max-w-[280px] truncate text-content-secondary">
-                            <span title={row.subject ?? undefined}>{row.subject || "—"}</span>
-                          </TableCell>
-                          <TableCell className="text-right font-medium tabular-nums">
-                            {formatNumber(row.deliveries)}
-                          </TableCell>
-                          <TableCell className="text-right text-content-secondary tabular-nums">
-                            {formatNumber(row.opens)}
-                          </TableCell>
-                          <TableCell className="text-right font-medium tabular-nums">
-                            {formatPercent(row.openRate, { isRatio: true })}
-                          </TableCell>
-                          <TableCell className="text-right text-content-secondary tabular-nums">
-                            {formatNumber(row.clicks)}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              "text-right font-medium tabular-nums",
-                              isLeading && "text-accent",
-                            )}
-                          >
-                            {formatPercent(row.clickRate, { isRatio: true })}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              "text-right tabular-nums",
-                              row.bounces > 0 ? "text-danger" : "text-content-tertiary",
-                            )}
-                          >
-                            {formatNumber(row.bounces)}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )}
+            <DataTable
+              columns={funnelColumns}
+              data={analytics.funnelPage.items}
+              isLoading={loading}
+              isFetching={isFetching}
+              skeletonRows={6}
+              searchValue={funnelSearchInput}
+              onSearchChange={setFunnelSearchInput}
+              searchPlaceholder="Search templates or subjects…"
+              enableSearchShortcut={true}
+              sorting={funnelSorting}
+              onSortingChange={handleFunnelSortingChange}
+              getRowId={(row) => row.templateKey}
+              ariaLabel="Template funnel and A/B comparison"
+              pagination={{
+                mode: "offset",
+                page: analytics.funnelPage.page,
+                pageSize: analytics.funnelPage.pageSize,
+                total: analytics.funnelPage.total,
+                onPageChange: setFunnelPage,
+                onPageSizeChange: (size) => {
+                  setFunnelPageSize(size);
+                  setFunnelPage(1);
+                },
+                pageSizeOptions: [10, 25, 50],
+              }}
+              emptyState={
+                <EmptyState
+                  title={
+                    funnelQuery.trim() ? "No matching templates" : "No template funnel data yet"
+                  }
+                  description={
+                    funnelQuery.trim()
+                      ? "Try adjusting your search or date range filter."
+                      : "Send a workflow or broadcast to populate per-template delivery, open, click, and A/B metrics."
+                  }
+                  action={
+                    funnelQuery.trim() ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setFunnelSearchInput("");
+                          setFunnelQuery("");
+                          setFunnelPage(1);
+                        }}
+                      >
+                        Clear search
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              }
+            />
           </section>
 
-          {/* Bottom two-column layout: Top clicked links + SES reputation thresholds */}
+          {/* Bottom two-column layout: Top clicked links DataTable + SES reputation thresholds */}
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1.4fr_1fr]">
             <section aria-label="Top clicked links" className="flex min-w-0 flex-col gap-3">
-              <div className="flex flex-col gap-0.5">
-                <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
-                  Top clicked links
-                </h2>
-                <p className="text-sm text-content-secondary">
-                  Most clicked destinations across tracked emails.
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
+                    Top clicked links
+                  </h2>
+                  <InfoTooltip
+                    content="Most clicked destinations across tracked emails during the selected window."
+                    label="About top clicked links"
+                  />
+                </div>
+                <span className="text-xs font-medium text-content-tertiary tabular-nums">
+                  {formatNumber(analytics.linksPage.total)}{" "}
+                  {analytics.linksPage.total === 1 ? "link" : "links"}
+                </span>
               </div>
 
-              {analytics.topLinks.length === 0 ? (
-                <EmptyState
-                  title="No link clicks recorded"
-                  description="Tracked link clicks from your emails will appear here once subscribers interact with your campaigns."
-                />
-              ) : (
-                <TableContainer>
-                  <Table>
-                    <TableHead>
-                      <TableRow>
-                        <TableHeaderCell>Destination URL</TableHeaderCell>
-                        <TableHeaderCell className="text-right">Clicks</TableHeaderCell>
-                        <TableHeaderCell className="text-right">Unique</TableHeaderCell>
-                        <TableHeaderCell className="text-right">Share</TableHeaderCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {analytics.topLinks.map((link) => {
-                        const share = totalTopClicks > 0 ? link.clicks / totalTopClicks : 0;
-
-                        return (
-                          <TableRow key={link.url}>
-                            <TableCell className="max-w-[320px]">
-                              <a
-                                href={link.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={link.url}
-                                className="inline-flex max-w-full items-center gap-1.5 text-sm text-content-primary hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                              >
-                                <span className="truncate font-mono text-xs">{link.url}</span>
-                                <ExternalLink
-                                  className="size-3.5 shrink-0 text-content-tertiary"
-                                  aria-hidden="true"
-                                />
-                              </a>
-                            </TableCell>
-                            <TableCell className="text-right font-medium tabular-nums">
-                              {formatNumber(link.clicks)}
-                            </TableCell>
-                            <TableCell className="text-right text-content-secondary tabular-nums">
-                              {formatNumber(link.uniqueSubscribers)}
-                            </TableCell>
-                            <TableCell className="text-right text-content-secondary tabular-nums">
-                              {formatPercent(share, { isRatio: true })}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
+              <DataTable
+                columns={linksColumns}
+                data={analytics.linksPage.items}
+                isLoading={loading}
+                isFetching={isFetching}
+                skeletonRows={5}
+                searchValue={linksSearchInput}
+                onSearchChange={setLinksSearchInput}
+                searchPlaceholder="Filter URLs…"
+                enableSearchShortcut={false}
+                sorting={linksSorting}
+                onSortingChange={handleLinksSortingChange}
+                getRowId={(row) => row.url}
+                ariaLabel="Top clicked links"
+                pagination={{
+                  mode: "offset",
+                  page: analytics.linksPage.page,
+                  pageSize: analytics.linksPage.pageSize,
+                  total: analytics.linksPage.total,
+                  onPageChange: setLinksPage,
+                  onPageSizeChange: (size) => {
+                    setLinksPageSize(size);
+                    setLinksPage(1);
+                  },
+                  pageSizeOptions: [10, 25, 50],
+                }}
+                emptyState={
+                  <EmptyState
+                    title={linksQuery.trim() ? "No matching links" : "No link clicks recorded"}
+                    description={
+                      linksQuery.trim()
+                        ? "Try a different URL filter."
+                        : "Tracked link clicks from your emails will appear here once subscribers interact with your campaigns."
+                    }
+                    action={
+                      linksQuery.trim() ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setLinksSearchInput("");
+                            setLinksQuery("");
+                            setLinksPage(1);
+                          }}
+                        >
+                          Clear filter
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                }
+              />
             </section>
 
             <ReputationPanel

@@ -11,6 +11,7 @@ import {
   YAxis,
 } from "recharts";
 import type { TimeSeriesPoint } from "@mailshot/shared";
+import { InfoTooltip } from "@/components/ui";
 import { formatNumber } from "@/lib/utils";
 
 interface DeliverySparklineProps {
@@ -85,30 +86,31 @@ export function DeliverySparkline({ data }: DeliverySparklineProps) {
 
   return (
     <section aria-label="30-day delivery and open activity" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="flex flex-col gap-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
           <h2 className="text-base font-semibold tracking-tight text-balance text-content-primary">
             Delivery and open trend
           </h2>
-          <p className="text-sm text-content-secondary">
-            Daily email deliveries and opens over the last 30 days.
-          </p>
+          <InfoTooltip
+            content="Daily email deliveries and opens recorded over the last 30 days."
+            label="About delivery and open trend"
+          />
         </div>
 
         <div className="flex items-center gap-4 text-xs text-content-secondary">
           <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full bg-content-tertiary" aria-hidden="true" />
+            <span className="size-2 rounded-full bg-accent" aria-hidden="true" />
             Delivered
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full bg-accent" aria-hidden="true" />
+            <span className="size-2 rounded-full bg-success" aria-hidden="true" />
             Opens
           </span>
         </div>
       </div>
 
       {!hasActivity ? (
-        <div className="flex h-40 items-center justify-center rounded-xl border border-dashed border-border-subtle bg-surface-sunken/50 px-4 text-center text-sm text-content-tertiary">
+        <div className="flex h-40 items-center justify-center rounded-xl bg-surface-sunken/75 px-5 text-center text-sm text-content-tertiary">
           No delivery or open events recorded in the last 30 days.
         </div>
       ) : (
@@ -117,16 +119,12 @@ export function DeliverySparkline({ data }: DeliverySparklineProps) {
             <AreaChart data={data} margin={{ top: 6, right: 6, left: -20, bottom: 0 }}>
               <defs>
                 <linearGradient id={gradientDeliveryId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--color-content-tertiary)" stopOpacity={0.22} />
-                  <stop
-                    offset="100%"
-                    stopColor="var(--color-content-tertiary)"
-                    stopOpacity={0.02}
-                  />
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.22} />
+                  <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.02} />
                 </linearGradient>
                 <linearGradient id={gradientOpenId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--color-accent)" stopOpacity={0.28} />
-                  <stop offset="100%" stopColor="var(--color-accent)" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="var(--success)" stopOpacity={0.26} />
+                  <stop offset="100%" stopColor="var(--success)" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
               <CartesianGrid vertical={false} stroke="var(--color-border-subtle)" />
@@ -162,7 +160,7 @@ export function DeliverySparkline({ data }: DeliverySparklineProps) {
                 type="monotone"
                 dataKey="delivery"
                 name="Delivered"
-                stroke="var(--color-content-tertiary)"
+                stroke="var(--accent)"
                 strokeWidth={1.75}
                 fill={`url(#${gradientDeliveryId})`}
                 animationDuration={220}
@@ -171,7 +169,7 @@ export function DeliverySparkline({ data }: DeliverySparklineProps) {
                 type="monotone"
                 dataKey="open"
                 name="Opens"
-                stroke="var(--color-accent)"
+                stroke="var(--success)"
                 strokeWidth={2}
                 fill={`url(#${gradientOpenId})`}
                 animationDuration={220}

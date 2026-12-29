@@ -12,9 +12,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  InfoTooltip,
   Input,
   Label,
 } from "@/components/ui";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 
 export interface BrandThemeDialogProps {
   open: boolean;
@@ -86,29 +88,34 @@ export function BrandThemeDialog({
     setError(null);
     setSaving(true);
 
+    const toastId = toast.loading("Saving brand kit…");
+
     const cleanedLinks = (draft.footerLinks ?? [])
       .map((l) => ({ label: l.label.trim(), href: l.href.trim() }))
       .filter((l) => l.label.length > 0 && l.href.length > 0);
 
     try {
-      const response = await fetch("/api/studio/brand", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...draft,
-          footerLinks: cleanedLinks,
-        }),
-      });
-
-      const data = (await response.json()) as {
+      const data = await studioFetch<{
         theme?: EmailBrandTheme;
         persisted?: boolean;
         message?: string;
-        error?: string;
-      };
+      }>(
+        "/api/studio/brand",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...draft,
+            footerLinks: cleanedLinks,
+          }),
+        },
+        "save your brand kit",
+      );
 
-      if (!response.ok || !data.theme) {
-        setError(data.error ?? "Unable to save brand theme.");
+      if (!data.theme) {
+        const msg = "We couldn't save your brand kit. Please try again.";
+        setError(msg);
+        toast.error(msg, { id: toastId });
         setSaving(false);
         return;
       }
@@ -117,13 +124,16 @@ export function BrandThemeDialog({
       onSaved(data.theme);
       toast.success(
         data.persisted
-          ? "Brand theme saved to DynamoDB."
-          : (data.message ?? "Brand theme applied to preview."),
+          ? "Brand kit saved."
+          : (data.message ?? "Brand kit applied to your preview."),
+        { id: toastId },
       );
       setSaving(false);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save brand theme.");
+      const msg = formatFriendlyError(err, "save your brand kit");
+      setError(msg);
+      toast.error(msg, { id: toastId });
       setSaving(false);
     }
   };
@@ -132,10 +142,16 @@ export function BrandThemeDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>Brand kit</DialogTitle>
-          <DialogDescription>
-            Configure the default logo, accent color, radii, and compliance footer applied across
-            rendered emails. Changes preview live.
+          <div className="flex items-center gap-1.5">
+            <DialogTitle>Brand kit</DialogTitle>
+            <InfoTooltip
+              content="Default logo, accent color, corner radius, and compliance footer applied across rendered emails. Changes preview live."
+              label="About brand kit"
+              side="right"
+            />
+          </div>
+          <DialogDescription className="sr-only">
+            Configure brand colors, logo, and compliance footer settings for rendered emails.
           </DialogDescription>
         </DialogHeader>
 
@@ -161,7 +177,7 @@ export function BrandThemeDialog({
               <div className="flex items-center gap-2">
                 <label
                   htmlFor="brand-accent-picker"
-                  className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-border-strong"
+                  className="relative inline-flex size-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset ring-border-strong"
                   style={{ backgroundColor: draft.accentColor }}
                   title="Pick accent color"
                 >
@@ -170,7 +186,7 @@ export function BrandThemeDialog({
                     type="color"
                     aria-label="Pick accent color"
                     value={
-                      /^#[0-9a-fA-F]{6}$/.test(draft.accentColor) ? draft.accentColor : "#d95d16"
+                      /^#[0-9a-fA-F]{6}$/.test(draft.accentColor) ? draft.accentColor : "#18181b"
                     }
                     onChange={(e) => updateField("accentColor", e.target.value)}
                     className="absolute inset-0 cursor-pointer opacity-0"
@@ -181,8 +197,8 @@ export function BrandThemeDialog({
                     id="brand-accent"
                     value={draft.accentColor}
                     onChange={(e) => updateField("accentColor", e.target.value)}
-                    placeholder="#d95d16"
-                    className="font-mono"
+                    placeholder="#18181b"
+                    className="tabular-nums"
                     required
                   />
                 </div>
@@ -254,7 +270,7 @@ export function BrandThemeDialog({
             </div>
 
             {footerLinks.length === 0 ? (
-              <p className="rounded-lg border border-border-subtle bg-surface-sunken px-3 py-2 text-xs text-content-tertiary">
+              <p className="rounded-xl bg-surface-sunken/70 px-3.5 py-2.5 text-xs text-content-tertiary">
                 No footer links configured. Add links for your website, docs, or privacy policy.
               </p>
             ) : (
@@ -294,8 +310,8 @@ export function BrandThemeDialog({
 
           {!awsConfigured && (
             <p className="rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
-              AWS is not configured yet. Saving applies this brand kit to your current preview
-              session; configure AWS in Settings to persist to DynamoDB.
+              AWS isn&apos;t connected yet. Saving applies this brand kit to your preview session;
+              connect AWS in Settings to persist across sessions.
             </p>
           )}
 
@@ -315,7 +331,7 @@ export function BrandThemeDialog({
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={saving}>
-              Save brand theme
+              Save brand kit
             </Button>
           </DialogFooter>
         </form>

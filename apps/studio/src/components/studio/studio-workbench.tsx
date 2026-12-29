@@ -7,6 +7,7 @@ import type { Spec } from "@json-render/core";
 import { STARTER_EMAIL_SPECS, type CatalogComponentMeta } from "@mailshot/email-components/client";
 import type { EmailBrandTheme, EmailTemplateSpecDocument } from "@mailshot/shared";
 import { BrandThemeDialog } from "./brand-theme-dialog";
+import { getPresetDisplayName, insertComponentIntoSpec } from "./component-library";
 import { EmailPreviewPane } from "./email-preview-pane";
 import { StudioChat, type PendingPrompt } from "./studio-chat";
 import { StudioToolbar, type PublishTargets } from "./studio-toolbar";
@@ -18,6 +19,7 @@ import type {
   StudioTemplateSummary,
   UpdateEmailSpecToolResult,
 } from "./types";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 const DEFAULT_SAMPLE_DATA: Record<string, unknown> = {
@@ -58,6 +60,7 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
   const [brandOpen, setBrandOpen] = React.useState(false);
   const [testSendOpen, setTestSendOpen] = React.useState(false);
   const [mobilePane, setMobilePane] = React.useState<"chat" | "preview">("preview");
+  const [activeTab, setActiveTab] = React.useState<string>("preview");
   const [pendingPrompt, setPendingPrompt] = React.useState<PendingPrompt | null>(null);
 
   const didMountRef = React.useRef(false);
@@ -70,6 +73,62 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
     }
   }, [initialData.initialNotice]);
 
+  const executeRender = React.useCallback(
+    async (signal?: AbortSignal, notify = false) => {
+      setRendering(true);
+      setRenderError(null);
+      const toastId = notify ? toast.loading("Rendering preview…") : undefined;
+
+      try {
+        const data = await studioFetch<StudioRenderResult>(
+          "/api/studio/render",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal,
+            body: JSON.stringify(
+              spec
+                ? {
+                    spec,
+                    theme,
+                    subject,
+                    sampleData,
+                    subscriberEmail: subscriberEmail || undefined,
+                  }
+                : {
+                    rawHtml: rawHtmlFallbackRef.current,
+                    rawText: rawTextFallbackRef.current,
+                    subject,
+                    sampleData,
+                    subscriberEmail: subscriberEmail || undefined,
+                  },
+            ),
+          },
+          "render the email preview",
+        );
+
+        if (!signal?.aborted) {
+          setRendered(data);
+          if (toastId !== undefined) {
+            toast.success("Preview updated.", { id: toastId });
+          }
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        const msg = formatFriendlyError(err, "render the email preview");
+        setRenderError(msg);
+        if (toastId !== undefined) {
+          toast.error(msg, { id: toastId });
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setRendering(false);
+        }
+      }
+    },
+    [spec, theme, subject, sampleData, subscriberEmail],
+  );
+
   // Debounced server-side re-render when spec, theme, subject, or Liquid context changes
   React.useEffect(() => {
     if (!didMountRef.current) {
@@ -78,67 +137,25 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
     }
 
     const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setRendering(true);
-      setRenderError(null);
-
-      try {
-        const response = await fetch("/api/studio/render", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify(
-            spec
-              ? {
-                  spec,
-                  theme,
-                  subject,
-                  sampleData,
-                  subscriberEmail: subscriberEmail || undefined,
-                }
-              : {
-                  rawHtml: rawHtmlFallbackRef.current,
-                  rawText: rawTextFallbackRef.current,
-                  subject,
-                  sampleData,
-                  subscriberEmail: subscriberEmail || undefined,
-                },
-          ),
-        });
-
-        const data = (await response.json()) as StudioRenderResult & {
-          error?: string;
-        };
-
-        if (!response.ok) {
-          setRenderError(data.error ?? "Failed to render email.");
-        } else {
-          setRendered(data);
-        }
-      } catch (err) {
-        if ((err as { name?: string }).name !== "AbortError") {
-          setRenderError(err instanceof Error ? err.message : "Failed to render email.");
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setRendering(false);
-        }
-      }
+    const timer = window.setTimeout(() => {
+      void executeRender(controller.signal, false);
     }, 180);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [spec, theme, subject, sampleData, subscriberEmail]);
+  }, [executeRender]);
+
+  const handleManualRender = React.useCallback(() => {
+    void executeRender(undefined, true);
+  }, [executeRender]);
 
   const refreshTemplateList = React.useCallback(async () => {
     try {
-      const response = await fetch("/api/studio/templates");
-      if (!response.ok) return;
-      const data = (await response.json()) as {
+      const data = await studioFetch<{
         templates?: StudioTemplateSummary[];
-      };
+      }>("/api/studio/templates", undefined, "refresh templates");
       if (Array.isArray(data.templates)) {
         setTemplates(data.templates);
       }
@@ -154,30 +171,25 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
     setSubject(preset.subject);
     setPreviewText(preset.previewText);
     setSpec(preset.spec);
-    toast.success(`Loaded "${preset.name}" starter preset.`);
+    setActiveTab("preview");
+    toast.success(`Loaded "${getPresetDisplayName(preset)}" preset.`);
   }, []);
 
   const handleSelectTemplate = React.useCallback(async (key: string) => {
     setLoadingTemplate(true);
+    const toastId = toast.loading(`Loading "${key}"…`);
     try {
       const encoded = key
         .split("/")
         .map((seg) => encodeURIComponent(seg))
         .join("/");
-      const response = await fetch(`/api/studio/templates/${encoded}`);
-      const data = (await response.json()) as {
+      const data = await studioFetch<{
         templateKey?: string;
         html?: string;
         text?: string;
         spec?: EmailTemplateSpecDocument | null;
         source?: "s3" | "local";
-        error?: string;
-      };
-
-      if (!response.ok) {
-        toast.error(data.error ?? `Unable to load "${key}".`);
-        return;
-      }
+      }>(`/api/studio/templates/${encoded}`, undefined, `load "${key}"`);
 
       setTemplateKey(data.templateKey ?? key);
 
@@ -185,7 +197,8 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
         setSubject(data.spec.subject ?? "");
         setPreviewText(data.spec.previewText ?? "");
         setSpec(data.spec.spec as unknown as Spec);
-        toast.success(`Loaded "${key}" (${data.source ?? "saved"}).`);
+        setActiveTab("preview");
+        toast.success(`Loaded "${key}" (${data.source ?? "saved"}).`, { id: toastId });
       } else {
         rawHtmlFallbackRef.current = data.html ?? "";
         rawTextFallbackRef.current = data.text ?? "";
@@ -197,12 +210,14 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
           previewHtml: data.html ?? "",
           previewText: data.text ?? "",
         }));
+        setActiveTab("preview");
         toast.info(
           `Loaded HTML-only template "${key}". Ask AI to convert it into editable blocks.`,
+          { id: toastId },
         );
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to load "${key}".`);
+      toast.error(formatFriendlyError(err, `load "${key}"`), { id: toastId });
     } finally {
       setLoadingTemplate(false);
     }
@@ -224,8 +239,21 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
     setMobilePane("preview");
   }, []);
 
+  const handleInsertComponent = React.useCallback((component: CatalogComponentMeta) => {
+    setSpec((prev) => insertComponentIntoSpec(prev, component));
+    toast.success(`Inserted ${component.title}`, {
+      action: {
+        label: "Preview",
+        onClick: () => {
+          setActiveTab("preview");
+          setMobilePane("preview");
+        },
+      },
+    });
+  }, []);
+
   const handleInsertComponentViaAi = React.useCallback((component: CatalogComponentMeta) => {
-    const prompt = `Add a ${component.type} (${component.label}) block to this email in an appropriate position, matching the existing tone and brand style.`;
+    const prompt = `Add a ${component.name} (${component.title}) block to this email in an appropriate position, matching the existing tone and brand style.`;
     setPendingPrompt({ id: Date.now(), text: prompt });
     setMobilePane("chat");
   }, []);
@@ -248,36 +276,39 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
 
     if (!targets.s3 && !targets.local) {
       toast.error(
-        "No publish target is available. Configure AWS in Settings or open a local Mailshot project.",
+        "No publish target is available. Connect AWS in Settings or open a local Mailshot project.",
       );
       return;
     }
 
     setPublishing(true);
-    try {
-      const response = await fetch("/api/studio/templates", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          templateKey: trimmedKey,
-          subject,
-          previewText,
-          spec,
-          theme,
-          targets,
-        }),
-      });
+    const toastId = toast.loading(`Publishing "${trimmedKey}"…`);
 
-      const data = (await response.json()) as {
+    try {
+      const data = await studioFetch<{
         ok?: boolean;
         templateKey?: string;
         s3?: { keysWritten: string[] };
         local?: { htmlPath: string };
-        error?: string;
-      };
+      }>(
+        "/api/studio/templates",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            templateKey: trimmedKey,
+            subject,
+            previewText,
+            spec,
+            theme,
+            targets,
+          }),
+        },
+        "publish the template",
+      );
 
-      if (!response.ok || !data.ok) {
-        toast.error(data.error ?? "Failed to publish template.");
+      if (!data.ok) {
+        toast.error("Couldn't publish the template. Please try again.", { id: toastId });
         return;
       }
 
@@ -288,12 +319,13 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
       toast.success(
         `Published "${data.templateKey ?? trimmedKey}" to ${destinations.join(" and ")}.`,
         {
-          description: "Wrote .html, .txt, and .email.json artifacts.",
+          id: toastId,
+          description: "Wrote compiled HTML, plain text, and JSON spec artifacts.",
         },
       );
       void refreshTemplateList();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to publish template.");
+      toast.error(formatFriendlyError(err, "publish the template"), { id: toastId });
     } finally {
       setPublishing(false);
     }
@@ -340,7 +372,7 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
       />
 
       {/* Mobile pane toggle (< lg) */}
-      <div className="grid grid-cols-2 gap-1 bg-surface-sunken p-1.5 hairline-b lg:hidden">
+      <div className="grid grid-cols-2 gap-1 bg-surface-sunken/70 p-1.5 hairline-b lg:hidden">
         <button
           type="button"
           aria-pressed={mobilePane === "chat"}
@@ -372,8 +404,13 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
       </div>
 
       {/* Main Split-Pane Workbench */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[400px_1fr]">
-        <div className={cn("min-h-0 flex-col", mobilePane === "chat" ? "flex" : "hidden lg:flex")}>
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)]">
+        <div
+          className={cn(
+            "min-h-0 min-w-0 flex-col",
+            mobilePane === "chat" ? "flex" : "hidden lg:flex",
+          )}
+        >
           <StudioChat
             currentSpec={spec}
             currentSubject={subject}
@@ -388,20 +425,30 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
         </div>
 
         <div
-          className={cn("min-h-0 flex-col", mobilePane === "preview" ? "flex" : "hidden lg:flex")}
+          className={cn(
+            "min-h-0 min-w-0 flex-col overflow-hidden",
+            mobilePane === "preview" ? "flex" : "hidden lg:flex",
+          )}
         >
           <EmailPreviewPane
+            activeTemplateKey={templateKey}
             spec={spec}
             subject={subject}
             rendered={rendered}
             rendering={rendering}
+            loadingTemplate={loadingTemplate}
             renderError={renderError}
             sampleData={sampleData}
             onSampleDataChange={setSampleData}
             subscriberEmail={subscriberEmail}
             onSubscriberEmailChange={setSubscriberEmail}
             onApplyJsonSpec={setSpec}
+            onInsertComponent={handleInsertComponent}
             onInsertComponentViaAi={handleInsertComponentViaAi}
+            onSelectPreset={handleSelectPreset}
+            onManualRender={handleManualRender}
+            activeTab={activeTab}
+            onActiveTabChange={setActiveTab}
           />
         </div>
       </div>

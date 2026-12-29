@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { SequenceDefinition, SequenceStep } from "@mailshot/shared";
 import { isValidSequenceId } from "./sequence-helpers";
+import { formatFriendlyError, studioFetch } from "@/lib/errors";
 import {
   Button,
   Dialog,
@@ -106,7 +107,7 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
     if (idErr) return;
 
     if (!detailType.trim() || !fromName.trim() || !fromEmail.trim()) {
-      setFormError("Trigger detail type, sender name, and sender email are required.");
+      setFormError("Trigger event, sender name, and sender email are required.");
       return;
     }
 
@@ -130,23 +131,26 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
     };
 
     setSubmitting(true);
+    const toastId = toast.loading("Creating workflow…");
     try {
-      const res = await fetch("/api/sequences", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: trimmedId, definition }),
-      });
-      const data = (await res.json()) as { id?: string; error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to create workflow.");
-      }
-      toast.success(`Created sequences/${trimmedId}/sequence.config.ts`);
+      await studioFetch<{ id?: string }>(
+        "/api/sequences",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: trimmedId, definition }),
+        },
+        "create the workflow",
+      );
+      toast.success(`Created workflow ${trimmedId}`, { id: toastId });
       onOpenChange(false);
       reset();
       router.push(`/sequences/${encodeURIComponent(trimmedId)}`);
       router.refresh();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to create workflow.");
+      const msg = formatFriendlyError(err, "create the workflow");
+      setFormError(msg);
+      toast.error(msg, { id: toastId });
     } finally {
       setSubmitting(false);
     }
@@ -166,9 +170,7 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
         <DialogHeader>
           <DialogTitle>New workflow</DialogTitle>
           <DialogDescription>
-            Scaffold a canonical{" "}
-            <code className="font-mono text-content-primary">sequence.config.ts</code> inside your
-            local <code className="font-mono text-content-primary">sequences/</code> directory.
+            Creates sequences/{id.trim() || "workflow-id"}/sequence.config.ts in your project.
           </DialogDescription>
         </DialogHeader>
 
@@ -179,7 +181,6 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
             </Label>
             <Input
               id="new-seq-id"
-              className="font-mono"
               placeholder="onboarding"
               value={id}
               error={idError}
@@ -198,7 +199,6 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
             </Label>
             <Input
               id="new-seq-trigger"
-              className="font-mono"
               placeholder="user.signed_up"
               value={detailType}
               onChange={(e) => setDetailType(e.target.value)}
@@ -225,7 +225,6 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
               <Input
                 id="new-seq-from-email"
                 type="email"
-                className="font-mono"
                 placeholder="hello@example.com"
                 value={fromEmail}
                 onChange={(e) => setFromEmail(e.target.value)}
@@ -249,7 +248,7 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
             </Select>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-sunken px-3 py-2.5">
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-sunken/70 px-3.5 py-2.5">
             <div>
               <Label htmlFor="new-seq-transactional">Transactional workflow</Label>
               <p className="text-xs text-content-tertiary">
@@ -264,7 +263,7 @@ export function NewWorkflowDialog({ open, onOpenChange, existingIds }: NewWorkfl
           </div>
 
           {formError && (
-            <p role="alert" className="text-sm text-danger">
+            <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
               {formError}
             </p>
           )}
