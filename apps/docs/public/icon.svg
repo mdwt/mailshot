@@ -1,26 +1,61 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="ms-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6" />
-      <stop offset="100%" stop-color="#1D4ED8" />
+    <linearGradient id="ms-bg" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6BB0F7" />
+      <stop offset="52%" stop-color="#488AEA" />
+      <stop offset="100%" stop-color="#2761E8" />
     </linearGradient>
-    <linearGradient id="ms-sheen" x1="32" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24" />
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    <linearGradient id="ms-rim" x1="32" y1="3" x2="32" y2="61" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.28" />
     </linearGradient>
+    <linearGradient id="ms-stem" x1="0" y1="19" x2="0" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C2D8F6" />
+      <stop offset="30%" stop-color="#EFF6FF" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+    <linearGradient id="ms-right-diag" x1="29" y1="43" x2="47" y2="15" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BED5F5" />
+      <stop offset="36%" stop-color="#F2F7FF" />
+      <stop offset="76%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E4EEFC" />
+    </linearGradient>
+    <linearGradient id="ms-left-diag" x1="14" y1="15" x2="38" y2="45" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EDF4FE" />
+      <stop offset="25%" stop-color="#FFFFFF" />
+      <stop offset="74%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#D1E3FA" />
+    </linearGradient>
+    <filter id="ms-shadow" x="6" y="10" width="52" height="50" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="2.2" stdDeviation="2.4" flood-color="#102E8A" flood-opacity="0.30" />
+    </filter>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#ms-bg)" />
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#ms-sheen)" />
-  <rect x="2.5" y="2.5" width="59" height="59" rx="15.5" stroke="#FFFFFF" stroke-opacity="0.2" />
-  <!-- Geometric Mailshot dart-envelope mark -->
-  <path
-    d="M15.5 23.2C15.5 20.6 18.2 19.0 20.5 20.1L48.6 33.4C50.9 34.5 50.9 37.8 48.6 38.9L20.5 52.2C18.2 53.3 15.5 51.6 15.5 49.0V39.6L35.2 36.1L15.5 32.6V23.2Z"
-    fill="#FFFFFF"
-    fill-opacity="0.96"
-    transform="translate(0 -4.2)"
-  />
-  <path
-    d="M15.5 28.4L35.2 31.9L15.5 35.4V28.4Z"
-    fill="#BFDBFE"
-  />
+
+  <rect x="1.5" y="1.5" width="61" height="61" rx="16.5" fill="#3B82F6" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="16.5" fill="url(#ms-bg)" />
+  <rect x="3" y="3" width="58" height="58" rx="15" stroke="url(#ms-rim)" stroke-width="0.9" />
+
+  <g filter="url(#ms-shadow)">
+    <!-- Left vertical back stem -->
+    <path
+      d="M12.2 23.5 C12.2 19.2 14.8 16.5 18.2 16.5 C20.0 16.5 20.6 18.4 20.6 21.4 V45.8 C20.6 48.1 18.7 50 16.4 50 C14.1 50 12.2 48.1 12.2 45.8 Z"
+      fill="url(#ms-stem)"
+    />
+    <!-- Right vertical back stem -->
+    <path
+      d="M43.4 21.4 C43.4 18.4 44.0 16.5 45.8 16.5 C49.2 16.5 51.8 19.2 51.8 23.5 V45.8 C51.8 48.1 49.9 50 47.6 50 C45.3 50 43.4 48.1 43.4 45.8 Z"
+      fill="url(#ms-stem)"
+    />
+    <!-- Right upward ribbon diagonal -->
+    <path
+      d="M32 36.2 L40.2 18.8 C41.6 15.8 44.1 14.5 46.8 14.9 C49.9 15.4 51.8 18.4 51.8 23.2 C51.8 20.1 49.9 18.5 47.8 18.8 C46.1 19.1 44.8 20.6 43.6 23.3 L36.0 40.9 C34.6 44.0 32.1 45.2 29.8 44.2 Z"
+      fill="url(#ms-right-diag)"
+    />
+    <!-- Left arch and rounded center valley loop (front) -->
+    <path
+      d="M12.2 23.2 C12.2 18.4 14.1 15.4 17.2 14.9 C19.9 14.5 22.4 15.8 23.8 18.8 L31.5 36.0 C32.7 38.7 34.9 40.0 37.3 38.4 L36.1 41.3 C34.5 44.7 31.3 46.0 28.4 45.0 C26.5 44.3 25.1 42.7 24.1 40.5 L18.4 26.8 C17.3 24.1 16.2 20.2 14.9 19.3 C13.5 18.4 12.2 20.3 12.2 23.2 Z"
+      fill="url(#ms-left-diag)"
+    />
+  </g>
 </svg>

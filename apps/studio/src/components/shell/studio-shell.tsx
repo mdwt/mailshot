@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
@@ -54,34 +55,16 @@ function BrandMark() {
       href="/"
       className="inline-flex items-center gap-2.5 rounded-lg px-1 py-1 text-content-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 64 64"
-        fill="none"
-        className="size-7 shrink-0"
+      <Image
+        src="/icon-128.png"
+        alt=""
+        width={28}
+        height={28}
+        unoptimized
+        priority
         aria-hidden="true"
-      >
-        <defs>
-          <linearGradient
-            id="ms-shell-bg"
-            x1="8"
-            y1="4"
-            x2="56"
-            y2="60"
-            gradientUnits="userSpaceOnUse"
-          >
-            <stop offset="0%" stopColor="#3B82F6" />
-            <stop offset="100%" stopColor="#1D4ED8" />
-          </linearGradient>
-        </defs>
-        <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#ms-shell-bg)" />
-        <path
-          d="M15.5 19C15.5 16.4 18.2 14.8 20.5 15.9L48.6 29.2C50.9 30.3 50.9 33.6 48.6 34.7L20.5 48C18.2 49.1 15.5 47.4 15.5 44.8V35.4L35.2 31.9L15.5 28.4V19Z"
-          fill="#FFFFFF"
-          fillOpacity="0.96"
-        />
-        <path d="M15.5 28.4L35.2 31.9L15.5 35.4V28.4Z" fill="#BFDBFE" />
-      </svg>
+        className="size-7 shrink-0 rounded-[7px]"
+      />
       <span className="text-sm font-semibold tracking-tight text-content-primary">Mailshot</span>
     </Link>
   );
