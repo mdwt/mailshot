@@ -32,7 +32,7 @@ function snsEvent(message: unknown): SNSEvent {
   return {
     Records: [
       {
-        Sns: { Message: JSON.stringify(message) },
+        Sns: { MessageId: "sns-1", Message: JSON.stringify(message) },
       },
     ],
   } as SNSEvent;
@@ -47,12 +47,13 @@ beforeEach(() => {
 });
 
 describe("bounce-handler", () => {
-  it("suppresses subscriber on permanent bounce", async () => {
+  it("suppresses subscriber on permanent bounce (legacy notificationType)", async () => {
     const event = snsEvent({
       notificationType: "Bounce",
       bounce: {
         bounceType: "Permanent",
-        bouncedRecipients: [{ emailAddress: "bounced@example.com" }],
+        bounceSubType: "General",
+        bouncedRecipients: [{ emailAddress: "Bounced@Example.com" }],
         feedbackId: "feedback-1",
       },
     });
@@ -75,11 +76,65 @@ describe("bounce-handler", () => {
     expect(mockAddToSuppressionList).toHaveBeenCalledWith("bounced@example.com", "BOUNCE");
   });
 
-  it("ignores transient bounces", async () => {
+  it("suppresses subscriber on permanent bounce (SES Configuration Set eventType)", async () => {
     const event = snsEvent({
-      notificationType: "Bounce",
+      eventType: "Bounce",
+      bounce: {
+        bounceType: "Permanent",
+        bounceSubType: "NoEmail",
+        bouncedRecipients: [{ emailAddress: "  Alice@Example.COM " }],
+        feedbackId: "feedback-cs-1",
+      },
+    });
+
+    await handler(event);
+
+    expect(mockWriteSuppression).toHaveBeenCalledWith(
+      "TestTable",
+      "alice@example.com",
+      "bounce",
+      "Permanent",
+      "feedback-cs-1",
+    );
+    expect(mockSetProfileFlag).toHaveBeenCalledWith("TestTable", "alice@example.com", "suppressed");
+    expect(mockStopAllExecutions).toHaveBeenCalledWith("TestTable", "alice@example.com", false);
+    expect(mockAddToSuppressionList).toHaveBeenCalledWith("alice@example.com", "BOUNCE");
+  });
+
+  it("suppresses subscriber on Undetermined bounce", async () => {
+    const event = snsEvent({
+      eventType: "Bounce",
+      bounce: {
+        bounceType: "Undetermined",
+        bounceSubType: "Undetermined",
+        bouncedRecipients: [{ emailAddress: "unknown@example.com" }],
+        feedbackId: "feedback-undet",
+      },
+    });
+
+    await handler(event);
+
+    expect(mockWriteSuppression).toHaveBeenCalledWith(
+      "TestTable",
+      "unknown@example.com",
+      "bounce",
+      "Undetermined",
+      "feedback-undet",
+    );
+    expect(mockSetProfileFlag).toHaveBeenCalledWith(
+      "TestTable",
+      "unknown@example.com",
+      "suppressed",
+    );
+    expect(mockAddToSuppressionList).toHaveBeenCalledWith("unknown@example.com", "BOUNCE");
+  });
+
+  it("does not suppress transient bounces", async () => {
+    const event = snsEvent({
+      eventType: "Bounce",
       bounce: {
         bounceType: "Transient",
+        bounceSubType: "MailboxFull",
         bouncedRecipients: [{ emailAddress: "user@example.com" }],
         feedbackId: "feedback-2",
       },
@@ -93,11 +148,11 @@ describe("bounce-handler", () => {
     expect(mockAddToSuppressionList).not.toHaveBeenCalled();
   });
 
-  it("suppresses subscriber on complaint", async () => {
+  it("suppresses subscriber on complaint (legacy notificationType and SES eventType)", async () => {
     const event = snsEvent({
-      notificationType: "Complaint",
+      eventType: "Complaint",
       complaint: {
-        complainedRecipients: [{ emailAddress: "complainer@example.com" }],
+        complainedRecipients: [{ emailAddress: "Complainer@Example.com" }],
         feedbackId: "feedback-3",
       },
     });
@@ -124,6 +179,17 @@ describe("bounce-handler", () => {
     expect(mockAddToSuppressionList).toHaveBeenCalledWith("complainer@example.com", "COMPLAINT");
   });
 
+  it("handles unrecognized SNS payload types gracefully without mutating", async () => {
+    const event = snsEvent({
+      eventType: "Delivery",
+      delivery: { timestamp: "2026-01-01T00:00:00.000Z" },
+    });
+
+    await expect(handler(event)).resolves.toBeUndefined();
+    expect(mockWriteSuppression).not.toHaveBeenCalled();
+    expect(mockSetProfileFlag).not.toHaveBeenCalled();
+  });
+
   it("handles multiple recipients in a bounce", async () => {
     const event = snsEvent({
       notificationType: "Bounce",
@@ -141,13 +207,14 @@ describe("bounce-handler", () => {
     expect(mockStopAllExecutions).toHaveBeenCalledTimes(2);
   });
 
-  it("handles multiple SNS records", async () => {
+  it("handles multiple SNS records mixing eventType and notificationType", async () => {
     const event: SNSEvent = {
       Records: [
         {
           Sns: {
+            MessageId: "sns-1",
             Message: JSON.stringify({
-              notificationType: "Bounce",
+              eventType: "Bounce",
               bounce: {
                 bounceType: "Permanent",
                 bouncedRecipients: [{ emailAddress: "a@example.com" }],
@@ -158,6 +225,7 @@ describe("bounce-handler", () => {
         },
         {
           Sns: {
+            MessageId: "sns-2",
             Message: JSON.stringify({
               notificationType: "Complaint",
               complaint: {

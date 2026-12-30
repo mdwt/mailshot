@@ -44,6 +44,13 @@ describe("tags handler", () => {
     expect(result).toEqual({ email: "user@example.com", tags: ["a"] });
   });
 
+  it("normalizes mixed-case email before calling tag operations", async () => {
+    const result = await handler({ email: "  Alice@Example.COM ", action: "add", tags: ["b"] });
+
+    expect(mockAddSubscriberTags).toHaveBeenCalledWith("TestTable", "alice@example.com", ["b"]);
+    expect(result).toEqual({ email: "alice@example.com", tags: ["a", "b"] });
+  });
+
   it("rejects an unknown action", async () => {
     await expect(
       handler({ email: "user@example.com", action: "rename" as never, tags: ["b"] }),

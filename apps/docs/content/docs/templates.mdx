@@ -1,48 +1,95 @@
 ---
 title: Templates
-description: Bring your own email templates - React Email, Maizzle, MJML, plain HTML, or any tool. LiquidJS handles variables at send time.
+description: Build emails with the 56-block @mailshot/email-components library and 6 presets, or bring your own HTML/MJML with LiquidJS and automatic plain-text fallback.
 ---
 
-Templates are HTML files with [LiquidJS](https://liquidjs.com/) placeholders. At runtime, LiquidJS fills in subscriber data before sending. How you produce the HTML is entirely up to you.
+Mailshot templates are static `.html` files (with optional `.txt` companions) containing [LiquidJS](https://liquidjs.com/) placeholders evaluated at send time. You can build them with Mailshot's built-in **56-block `@mailshot/email-components` library** (in code or inside [Mailshot Studio](/docs/studio)), or bring your own HTML from any tool.
+
+## The `@mailshot/email-components` library (56 blocks)
+
+`@mailshot/email-components` ships a production-tested React Email + `@json-render/react-email` component catalog designed for email client compatibility (inline styles, table-based layouts, responsive 600px containers, and theme tokens).
+
+The catalog includes **56 blocks across 9 categories** — **46 custom Mailshot components** plus **10 standard React Email primitives**:
+
+| Category                    | Count | Components                                                                                                                               |
+| --------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Headers & Announcements** | 5     | `BrandHeader`, `HeaderWithNav`, `HeaderWithBadge`, `HeaderMinimal`, `AnnouncementBar`                                                    |
+| **Heroes & Mastheads**      | 6     | `HeroSection`, `HeroBackground`, `HeroSplit`, `HeroImageBanner`, `NewsletterMasthead`, `HeroMinimal`                                     |
+| **Editorial & Copy**        | 6     | `EditorialParagraph`, `TwoColumnText`, `CalloutBox`, `PullQuote`, `Checklist`, `SignatureBlock`                                          |
+| **Media, Galleries & Bento**| 6     | `VideoEmbed`, `ImageWithCaption`, `ImageGallery`, `BentoGrid`, `MediaSplit`, `ProductShowcase`                                           |
+| **Content & Newsletters**   | 6     | `ArticleCard`, `ArticleList`, `FeatureGrid`, `StatsRow`, `TimelineSteps`, `ChangelogEntry`                                               |
+| **Conversion & Transactional** | 9  | `CtaBanner`, `ButtonGroup`, `TestimonialCard`, `PricingCard`, `OfferCard`, `CodeOtpBox`, `ReceiptSummary`, `FeedbackPoll`, `EventInviteCard` |
+| **Footers & Compliance**    | 5     | `ComplianceFooter`, `FooterMultiColumn`, `FooterSocial`, `FooterMinimal`, `FooterNewsletter`                                             |
+| **Layout & Surfaces**       | 3     | `SectionWrapper`, `DividerBlock`, `SpacerBlock`                                                                                          |
+| **React Email Primitives**  | 10    | `Container`, `Section`, `Row`, `Column`, `Heading`, `Text`, `Link`, `Button`, `Image`, `Hr`                                              |
+
+### 6 starter presets
+
+`@mailshot/email-components` exports 6 ready-to-customize template presets (available both in code and in Mailshot Studio's preset picker):
+
+| Preset ID                 | Name                         | Use case                                                      |
+| ------------------------- | ---------------------------- | ------------------------------------------------------------- |
+| `welcome-onboarding`      | Welcome Onboarding           | New user welcome with hero, onboarding checklist, and CTA     |
+| `weekly-newsletter`       | Weekly Newsletter            | Editorial masthead, curated article cards, and feedback poll  |
+| `product-launch-bento`    | Product Launch Bento         | Feature release with asymmetric bento grid, video, and stats  |
+| `visual-gallery-showcase` | Visual Gallery Showcase      | Image-forward showcase with gallery, media split, and cards   |
+| `founder-editorial-note`  | Founder Editorial Note       | Plain editorial letter with pull quote and personal signature |
+| `transactional-receipt`   | Transactional Receipt & Code | Order summary, OTP verification box, and minimal footer       |
+
+### Rendering specs with `renderEmailSpec`
+
+When rendering a `@json-render/react-email` spec programmatically (or from Mailshot Studio), `renderEmailSpec` produces both responsive HTML and a clean plain-text version in one call:
+
+```ts
+import { renderEmailSpec, EMAIL_TEMPLATE_PRESETS } from "@mailshot/email-components";
+
+const preset = EMAIL_TEMPLATE_PRESETS.find((p) => p.id === "welcome-onboarding")!;
+const { html, text } = await renderEmailSpec(preset.spec, {
+  companyName: "Acme",
+  accentColor: "#111827",
+});
+```
+
+`renderEmailSpec` automatically runs `preserveLiquidCasing` on the plain-text output so heading uppercasing in `html-to-text` never corrupts case-sensitive LiquidJS tags (for example, preventing `{{ firstName }}` from turning into `{{ FIRSTNAME }}`).
+
+## Automatic plain-text fallback
+
+Every email sent by Mailshot includes both an HTML body and a plain-text body for deliverability and accessibility:
+
+1. If you deploy a companion `<templateKey>.txt` file alongside `<templateKey>.html` in S3 (such as the `.txt` output from `renderEmailSpec`), `SendEmailFn` fetches and renders it with LiquidJS.
+2. If no `.txt` file exists in S3, `SendEmailFn` automatically converts the rendered HTML into clean plain text at send time via `htmlToPlainText` (from `@mailshot/shared`) before calling SES.
 
 ## Bring your own templates
 
-mailshot doesn't care how your HTML is created. Use whatever tool or workflow you prefer:
+You are never locked into `@mailshot/email-components` or Mailshot Studio. Mailshot only requires `.html` files in `build/<sequenceId>/templates/` with optional LiquidJS placeholders:
 
-- **[React Email](https://react.email)** - JSX components, included in the scaffolded project
-- **[Maizzle](https://maizzle.com)** - Tailwind CSS for email
-- **[MJML](https://mjml.io)** - responsive email markup language
-- **Drag-and-drop builders** - export HTML from Beefree, Stripo, Mailchimp, or any builder
-- **Plain HTML** - hand-write it, copy it from an existing system, or generate it with AI
-- **Existing templates** - already have email templates? Drop them in as-is
+- **[React Email](https://react.email)** — write custom `.tsx` components directly
+- **[Maizzle](https://maizzle.com)** — Tailwind CSS for email
+- **[MJML](https://mjml.io)** — responsive email markup language
+- **External drag-and-drop builders** — export HTML from Beefree, Stripo, or any editor
+- **Plain HTML** — hand-written or migrated from an existing platform
 
-The only contract: your build step must output `.html` files to `build/<sequenceId>/templates/`. Those HTML files can contain [LiquidJS](https://liquidjs.com/) syntax (`{{ firstName }}`, `{% if ... %}`, etc.) for personalization - that's the one thing that's fixed. Everything else is your choice.
-
-### What the render step does
-
-Each sequence has a `src/render.ts` script. Its job is simple: take your source files (whatever format they're in) and write `.html` files to the build directory. The scaffolded project uses React Email by default, but you can swap this out for any build pipeline - or skip it entirely and just copy pre-built HTML files.
-
-## Lifecycle
+### Lifecycle
 
 ```
-Source files (React Email, Maizzle, MJML, plain HTML, anything)
-  │  render step (your build pipeline)
+Source (Mailshot Studio spec, React Email .tsx, Maizzle, MJML, or plain .html)
+  │  render step (src/render.ts or Studio save)
   ▼
-.html (static HTML with {{ liquid }} placeholders)
-  │  CDK BucketDeployment
+.html (+ optional .txt) with {{ liquid }} placeholders
+  │  CDK BucketDeployment or Studio S3 publish
   ▼
-S3 (stored at <sequenceId>/<templateName>.html)
-  │  SendEmailFn fetches at runtime (10min cache)
+S3 (s3://<bucket>/<sequenceId>/<templateName>.html)
+  │  SendEmailFn fetches at runtime (10-min in-memory cache)
   ▼
-LiquidJS renders with subscriber data
+LiquidJS renders HTML + plain text (from .txt or htmlToPlainText fallback)
   │
   ▼
-SES sends the final HTML
+SES sends multipart HTML + Text email
 ```
 
-## Writing a template
+## Writing a React Email template in code
 
-The scaffolded project uses React Email by default. Templates live at `sequences/<sequenceId>/src/emails/<templateName>.tsx`.
+Custom templates in a sequence live at `sequences/<sequenceId>/src/emails/<templateName>.tsx`:
 
 ```tsx
 import { Body, Container, Head, Html, Preview, Text, Link } from "@react-email/components";
@@ -76,13 +123,13 @@ export default function Welcome({
 
 Key conventions:
 
-- Default prop values use Liquid syntax: `firstName = "{{ firstName }}"`. This means the React Email dev server shows the Liquid placeholders, and at build time they're baked into the HTML.
-- Always include a `<Preview>` component for preheader text.
-- Always include an unsubscribe link using `{{ unsubscribeUrl }}`.
+- Default prop values use Liquid syntax (`firstName = "{{ firstName }}"`), so local dev previews show the placeholders and build output bakes them into the HTML.
+- Include a `<Preview>` component for inbox preheader text.
+- Include an unsubscribe link using `{{ unsubscribeUrl }}` on all marketing and newsletter emails.
 
 ### Using plain HTML instead
 
-If you'd rather skip React Email, just write HTML directly. Create `.html` files and update `render.ts` to copy them to the build directory:
+Create `.html` files and copy them in `src/render.ts`:
 
 ```html
 <!-- sequences/onboarding/src/emails/welcome.html -->
@@ -101,8 +148,8 @@ If you'd rather skip React Email, just write HTML directly. Create `.html` files
 
 ```ts
 // sequences/onboarding/src/render.ts
-import { copyFileSync, mkdirSync } from "fs";
-import { resolve } from "path";
+import { copyFileSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 
 const src = resolve(__dirname, "emails");
 const out = resolve(__dirname, "../../build/onboarding/templates");
@@ -111,22 +158,24 @@ mkdirSync(out, { recursive: true });
 copyFileSync(resolve(src, "welcome.html"), resolve(out, "welcome.html"));
 ```
 
-This works identically - the same Liquid variables, the same S3 upload, the same send pipeline. The source format doesn't matter, only the final `.html` output.
-
 ## Liquid syntax at runtime
 
-The rendered HTML contains Liquid placeholders that LiquidJS evaluates at send time. You have access to all subscriber attributes:
+LiquidJS evaluates both the **template body** and the **subject line** at send time using the subscriber's DynamoDB profile:
 
 ```html
 <p>Hey {{ firstName }},</p>
 
-{% if platform == "kajabi" %}
-<p>Here's how to connect your Kajabi checkout...</p>
+{% if plan == "pro" %}
+<p>Your Pro workspace is ready.</p>
 {% endif %} {% for item in cartItems %}
 <p>{{ item.name }} - ${{ item.price }}</p>
 {% endfor %}
 
 <a href="{{ unsubscribeUrl }}">Unsubscribe</a>
+```
+
+```typescript
+{ type: "send", templateKey: "onboarding/welcome", subject: "Hey {{ firstName }}, welcome!" }
 ```
 
 ### Available variables
@@ -135,65 +184,52 @@ The rendered HTML contains Liquid placeholders that LiquidJS evaluates at send t
 | ----------------- | ----------------------------------------------------- |
 | `firstName`       | Subscriber profile                                    |
 | `email`           | Subscriber profile                                    |
-| `unsubscribeUrl`  | Generated by SendEmailFn (HMAC-signed, never expires) |
+| `unsubscribeUrl`  | Generated by `SendEmailFn` (HMAC-signed, never expires) |
 | Any attribute key | From `subscriber.attributes` in DynamoDB              |
-| `currentYear`     | Current year (e.g., 2026)                             |
-
-These variables are available in both **template bodies** and **subject lines**. Subject lines use the same Liquid syntax:
-
-```typescript
-{ type: "send", templateKey: "onboarding/welcome", subject: "Hey {{ firstName }}, welcome!" }
-```
+| `currentYear`     | Current year (e.g., `2026`)                           |
 
 ### Display names
 
-If you need human-readable labels for attribute values (e.g., showing "Kajabi" instead of "kajabi"), upload a JSON mapping to S3. The `display-names` lib module loads these with a 10-minute cache.
+If you need human-readable labels for attribute codes (e.g., rendering `"Kajabi"` for `"kajabi"`), upload a JSON mapping to S3. The `display-names` handler module caches it in memory for 10 minutes.
 
 ## Template keys
 
-A template key is the S3 path without the `.html` extension:
+A template key is the S3 object path without the `.html` extension:
 
 ```
 templateKey: "onboarding/welcome"
-→ S3 path: s3://bucket/onboarding/welcome.html
+→ S3 HTML: s3://<bucket>/onboarding/welcome.html
+→ S3 Text: s3://<bucket>/onboarding/welcome.txt (optional)
 ```
 
-Template keys in the sequence config must match the rendered HTML filename exactly.
+Template keys referenced in `sequence.config.ts` or broadcasts must match the S3 object key exactly.
 
-## Build step
+## Building, previewing, and validating
 
-Each sequence has a `render.ts` script that converts source files to `.html`:
+### Build a sequence's templates
 
 ```bash
 pnpm --filter <sequenceId> build
 ```
 
-This runs `tsc` (compile TypeScript) then `pnpm render` (execute render.ts). Output goes to `build/<sequenceId>/templates/`. The default scaffolded project uses `@react-email/render`, but you can replace render.ts with any pipeline - Maizzle build, MJML compile, or a simple file copy.
+This compiles TypeScript and executes `src/render.ts`, outputting `.html` (and optional `.txt`) files to `build/<sequenceId>/templates/`.
 
-## Dev server
+### Preview in Mailshot Studio
 
-Preview templates in the browser with hot reload:
+Run `pnpm studio` and open `/studio` to preview templates across desktop/mobile viewports, toggle HTML vs. plain text, and test LiquidJS rendering against live DynamoDB subscribers or custom JSON payloads.
 
-```bash
-pnpm --filter <sequenceId> dev
-```
+### Preview & validate via MCP or SDK
 
-Opens React Email dev server on port 3002. Shows all templates in `src/emails/` with live preview.
-
-## Previewing with subscriber data
-
-Use the MCP server's `preview_template` tool to render a template with real subscriber data:
+Using `@mailshot/mcp` (backed by `@mailshot/sdk/admin`):
 
 ```
 preview_template(templateKey: "onboarding/welcome", email: "user@example.com")
-```
-
-This fetches the template from S3 and renders it with the subscriber's actual profile attributes.
-
-## Validating templates
-
-Use the MCP server's `validate_template` tool to check that a template exists in S3 and renders without errors:
-
-```
 validate_template(templateKey: "onboarding/welcome")
+```
+
+Or via `@mailshot/sdk/admin` in TypeScript:
+
+```ts
+const preview = await admin.templates.previewWithSubscriber("onboarding/welcome", "user@example.com");
+const check = await admin.templates.validate("onboarding/welcome");
 ```

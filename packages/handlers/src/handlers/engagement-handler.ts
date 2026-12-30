@@ -1,11 +1,11 @@
-import type { SNSEvent } from "aws-lambda";
+import { randomBytes } from "node:crypto";
+import type { Context, SNSEvent } from "aws-lambda";
 import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
-import { subscriberPK, eventSK } from "@mailshot/shared";
-import type { EmailEventType } from "@mailshot/shared";
+import { normalizeEmail, subscriberPK, eventSK, type EmailEventType } from "@mailshot/shared";
 import { resolveConfig } from "../lib/config.js";
 import { incrementSequenceCounter } from "../lib/dynamo-client.js";
-import { createLogger } from "../lib/logger.js";
+import { createLogger, extractErrorFields, withHandlerLogger } from "../lib/logger.js";
 
 const logger = createLogger("engagement-handler");
 const dynamo = new DynamoDBClient({});
@@ -18,7 +18,8 @@ interface SESMailHeader {
 interface SESMail {
   messageId: string;
   destination: string[];
-  headers: SESMailHeader[];
+  headers?: SESMailHeader[];
+  tags?: Record<string, string[]>;
 }
 
 interface SESDeliveryNotification {
@@ -71,12 +72,12 @@ function getHeader(headers: SESMailHeader[], name: string): string {
 
 function extractRecipients(notification: SESEventNotification): string[] {
   if (notification.eventType === "Bounce") {
-    return notification.bounce.bouncedRecipients.map((r) => r.emailAddress);
+    return notification.bounce.bouncedRecipients.map((r) => normalizeEmail(r.emailAddress));
   }
   if (notification.eventType === "Complaint") {
-    return notification.complaint.complainedRecipients.map((r) => r.emailAddress);
+    return notification.complaint.complainedRecipients.map((r) => normalizeEmail(r.emailAddress));
   }
-  return notification.mail.destination;
+  return notification.mail.destination.map((addr) => normalizeEmail(addr));
 }
 
 function extractTimestamp(notification: SESEventNotification): string {
@@ -102,84 +103,112 @@ const EVENT_TYPE_MAP: Record<string, EmailEventType> = {
   Complaint: "complaint",
 };
 
-export const handler = async (event: SNSEvent): Promise<void> => {
-  logger.info("EngagementHandler invoked", { recordCount: event.Records.length });
-  const config = resolveConfig();
+export const handler = async (event: SNSEvent, context?: Context): Promise<void> => {
+  return withHandlerLogger("engagement-handler", context, async ({ elapsedMs }) => {
+    logger.debug("EngagementHandler invoked", { recordCount: event.Records.length });
+    const config = resolveConfig();
 
-  for (const record of event.Records) {
-    const notification = JSON.parse(record.Sns.Message) as SESEventNotification;
-    const eventType = EVENT_TYPE_MAP[notification.eventType];
-    if (!eventType) {
-      logger.debug("Skipping unknown event type", { eventType: notification.eventType });
-      continue;
-    }
+    let recordedCount = 0;
 
-    const timestamp = extractTimestamp(notification);
-    const recipients = extractRecipients(notification);
-    const subject = getHeader(notification.mail.headers, "Subject");
-    const templateKey = getHeader(notification.mail.headers, "X-Template-Key");
-    const sequenceId = getHeader(notification.mail.headers, "X-Sequence-Id") || "fire_and_forget";
+    for (const record of event.Records) {
+      const notification = JSON.parse(record.Sns.Message) as SESEventNotification;
+      const eventType = EVENT_TYPE_MAP[notification.eventType];
+      if (!eventType) {
+        logger.debug("Skipping unknown event type", { eventType: notification.eventType });
+        continue;
+      }
 
-    const linkUrl = notification.eventType === "Click" ? notification.click.link : undefined;
-    const userAgent =
-      notification.eventType === "Open"
-        ? notification.open.userAgent
-        : notification.eventType === "Click"
-          ? notification.click.userAgent
-          : undefined;
+      const headers = notification.mail.headers ?? [];
+      const timestamp = extractTimestamp(notification);
+      const recipients = extractRecipients(notification);
+      const subject = getHeader(headers, "Subject");
+      const headerTemplateKey = getHeader(headers, "X-Template-Key");
+      const tagTemplateKey = notification.mail.tags?.templateKey?.[0]?.replace(/--/g, "/");
+      const templateKey = headerTemplateKey || tagTemplateKey || "";
+      const sequenceId =
+        getHeader(headers, "X-Sequence-Id") ||
+        notification.mail.tags?.sequenceId?.[0] ||
+        "fire_and_forget";
+      const sesMessageId = notification.mail.messageId;
 
-    logger.info("Processing engagement event", {
-      eventType,
-      templateKey,
-      sequenceId,
-      sesMessageId: notification.mail.messageId,
-      recipientCount: recipients.length,
-      ...(linkUrl ? { linkUrl } : {}),
-    });
+      const linkUrl = notification.eventType === "Click" ? notification.click.link : undefined;
+      const userAgent =
+        notification.eventType === "Open"
+          ? notification.open.userAgent
+          : notification.eventType === "Click"
+            ? notification.click.userAgent
+            : undefined;
+      const bounceType =
+        notification.eventType === "Bounce" ? notification.bounce.bounceType : undefined;
 
-    const now = new Date();
-    const ttl = config.dataTtlDays
-      ? Math.floor(now.getTime() / 1000) + config.dataTtlDays * 86400
-      : undefined;
+      const now = new Date();
+      const ttl = config.dataTtlDays
+        ? Math.floor(now.getTime() / 1000) + config.dataTtlDays * 86400
+        : undefined;
 
-    for (const email of recipients) {
-      logger.debug("Writing engagement event", { email, eventType, templateKey });
-      await dynamo.send(
-        new PutItemCommand({
-          TableName: config.eventsTableName,
-          Item: marshall(
-            {
-              PK: subscriberPK(email),
-              SK: eventSK(timestamp, eventType),
-              eventType,
-              templateKey,
+      const shouldIncrementCounter = eventType !== "bounce" || bounceType !== "Transient";
+
+      for (const email of recipients) {
+        const suffix = randomBytes(3).toString("hex");
+        await dynamo.send(
+          new PutItemCommand({
+            TableName: config.eventsTableName,
+            Item: marshall(
+              {
+                PK: subscriberPK(email),
+                SK: eventSK(timestamp, eventType, suffix),
+                eventType,
+                templateKey,
+                sequenceId,
+                subject,
+                ...(linkUrl ? { linkUrl } : {}),
+                ...(userAgent ? { userAgent } : {}),
+                ...(bounceType ? { bounceType } : {}),
+                sesMessageId,
+                timestamp,
+                ...(ttl !== undefined ? { ttl } : {}),
+              },
+              { removeUndefinedValues: true },
+            ),
+          }),
+        );
+
+        // Update denormalised counters on the main table. Best-effort: failures
+        // are logged but never block engagement-event writes (EmailEvents is the
+        // source of truth; counters are an eventually-consistent rollup).
+        // Transient bounces are logged in EventsTable but excluded from bounceCount
+        // so SES reputation rates match AWS's hard-bounce threshold.
+        if (shouldIncrementCounter) {
+          try {
+            await incrementSequenceCounter(config.tableName, sequenceId, eventType);
+          } catch (err) {
+            logger.warn("Failed to increment sequence counter", {
               sequenceId,
-              subject,
-              ...(linkUrl ? { linkUrl } : {}),
-              ...(userAgent ? { userAgent } : {}),
-              sesMessageId: notification.mail.messageId,
-              timestamp,
-              ...(ttl !== undefined ? { ttl } : {}),
-            },
-            { removeUndefinedValues: true },
-          ),
-        }),
-      );
+              eventType,
+              ...extractErrorFields(err),
+            });
+          }
+        }
 
-      // Update denormalised counters on the main table. Best-effort: failures
-      // are logged but never block engagement-event writes (EmailEvents is the
-      // source of truth; counters are an eventually-consistent rollup).
-      try {
-        await incrementSequenceCounter(config.tableName, sequenceId, eventType);
-      } catch (err) {
-        logger.warn("Failed to increment sequence counter", {
-          sequenceId,
+        recordedCount += 1;
+        logger.info("Recorded engagement event", {
+          outcome: "recorded",
           eventType,
-          error: err instanceof Error ? err.message : String(err),
+          email,
+          sequenceId,
+          templateKey,
+          sesMessageId,
+          ...(bounceType ? { bounceType } : {}),
+          ...(linkUrl ? { linkUrl } : {}),
+          durationMs: elapsedMs(),
         });
       }
     }
-  }
 
-  logger.info("EngagementHandler complete");
+    logger.debug("EngagementHandler complete", {
+      recordCount: event.Records.length,
+      recordedCount,
+      durationMs: elapsedMs(),
+    });
+  });
 };

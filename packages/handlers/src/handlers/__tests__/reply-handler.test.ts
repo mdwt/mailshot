@@ -7,6 +7,7 @@ const mockEventBridgeSend = vi.fn();
 const mockSesSend = vi.fn();
 const mockGetSubscriberProfile = vi.fn();
 const mockGetSendLogByMessageId = vi.fn();
+const mockIncrementSequenceCounter = vi.fn();
 
 vi.mock("../../lib/config.js", () => ({
   resolveConfig: () => mockResolveConfig(),
@@ -15,6 +16,7 @@ vi.mock("../../lib/config.js", () => ({
 vi.mock("../../lib/dynamo-client.js", () => ({
   getSubscriberProfile: (...args: unknown[]) => mockGetSubscriberProfile(...args),
   getSendLogByMessageId: (...args: unknown[]) => mockGetSendLogByMessageId(...args),
+  incrementSequenceCounter: (...args: unknown[]) => mockIncrementSequenceCounter(...args),
 }));
 
 vi.mock("@aws-sdk/client-dynamodb", () => ({
@@ -88,7 +90,7 @@ vi.mock("mailparser", () => ({
   }),
 }));
 
-const { handler } = await import("../reply-handler.js");
+const { handler, rewriteFromHeader } = await import("../reply-handler.js");
 
 const CONFIG = {
   tableName: "TestTable",
@@ -143,6 +145,7 @@ beforeEach(() => {
   mockSesSend.mockReset().mockResolvedValue({});
   mockGetSubscriberProfile.mockReset();
   mockGetSendLogByMessageId.mockReset();
+  mockIncrementSequenceCounter.mockReset().mockResolvedValue(undefined);
 });
 
 describe("reply-handler", () => {
@@ -225,6 +228,13 @@ describe("reply-handler", () => {
     const detail = JSON.parse(ebCmd.input.Entries[0].Detail);
     expect(detail.sequenceId).toBe("cold-outreach");
     expect(detail.templateKey).toBe("outreach/intro");
+
+    // Sequence reply counter should be incremented
+    expect(mockIncrementSequenceCounter).toHaveBeenCalledWith(
+      "TestTable",
+      "cold-outreach",
+      "reply",
+    );
   });
 
   it("skips non-Received notification types", async () => {
@@ -336,5 +346,51 @@ describe("reply-handler", () => {
     expect(mockDynamoSend).toHaveBeenCalledOnce();
     // Should NOT publish to EventBridge
     expect(mockEventBridgeSend).not.toHaveBeenCalled();
+    // Should NOT increment reply counter when uncorrelated
+    expect(mockIncrementSequenceCounter).not.toHaveBeenCalled();
+  });
+});
+
+describe("rewriteFromHeader", () => {
+  it("rewrites only RFC 5322 headers, handles folded headers, and leaves body untouched", () => {
+    const raw = [
+      'From: "Alice"',
+      " <alice@example.com>",
+      "Reply-To:",
+      " old-reply@example.com",
+      "Subject: Re: Hello",
+      "",
+      "On Monday, Alice wrote:",
+      "From: original-in-body@example.com",
+      "Reply-To: keep-me-in-body@example.com",
+    ].join("\r\n");
+
+    const rewritten = rewriteFromHeader(raw, {
+      newFrom: '"Reply from alice@example.com" <replies@mydomain.com>',
+      replyTo: "alice@example.com",
+    });
+
+    const [headers, body] = rewritten.split("\r\n\r\n");
+    expect(headers).toContain('From: "Reply from alice@example.com" <replies@mydomain.com>');
+    expect(headers).toContain("Reply-To: alice@example.com");
+    expect(headers).toContain("X-Original-From: alice@example.com");
+    expect(headers).not.toContain("old-reply@example.com");
+    expect(headers).not.toContain("<alice@example.com>");
+
+    // Body must remain completely untouched
+    expect(body).toContain("From: original-in-body@example.com");
+    expect(body).toContain("Reply-To: keep-me-in-body@example.com");
+  });
+
+  it("strips CRLF and quotes from replyTo to prevent header injection", () => {
+    const raw = "From: user@example.com\nSubject: Hi\n\nBody text";
+    const rewritten = rewriteFromHeader(raw, {
+      newFrom: '"Reply from user@example.com"\r\nBcc: evil@example.com',
+      replyTo: 'user@example.com"\r\nBcc: evil@example.com',
+    });
+
+    const [headers, body] = rewritten.split("\r\n\r\n");
+    expect(headers).not.toMatch(/^Bcc:/im);
+    expect(body).toBe("Body text");
   });
 });

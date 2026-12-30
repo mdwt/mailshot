@@ -3,7 +3,8 @@ import {
   PutSuppressedDestinationCommand,
   type SuppressionListReason,
 } from "@aws-sdk/client-sesv2";
-import { createLogger } from "./logger.js";
+import { normalizeEmail } from "@mailshot/shared";
+import { createLogger, extractErrorFields } from "./logger.js";
 
 const logger = createLogger("ses-suppression");
 const ses = new SESv2Client({});
@@ -12,19 +13,20 @@ export async function addToSuppressionList(
   email: string,
   reason: "BOUNCE" | "COMPLAINT",
 ): Promise<void> {
+  const normalized = normalizeEmail(email);
   try {
     await ses.send(
       new PutSuppressedDestinationCommand({
-        EmailAddress: email,
+        EmailAddress: normalized,
         Reason: reason as SuppressionListReason,
       }),
     );
-    logger.info("Added to SES suppression list", { email, reason });
+    logger.debug("Added to SES suppression list", { email: normalized, reason });
   } catch (error) {
     logger.warn("Failed to add to SES suppression list", {
-      email,
+      email: normalized,
       reason,
-      error: error instanceof Error ? error.message : String(error),
+      ...extractErrorFields(error),
     });
   }
 }

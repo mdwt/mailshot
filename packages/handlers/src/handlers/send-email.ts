@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
 import { SFNClient, StopExecutionCommand } from "@aws-sdk/client-sfn";
-import type { SendEmailInput, RegisterOutput, SendOutput } from "@mailshot/shared";
-import type { SQSEvent } from "aws-lambda";
-import { resolveConfig } from "../lib/config.js";
+import {
+  normalizeEmail,
+  type SendEmailInput,
+  type RegisterOutput,
+  type SendOutput,
+  type SubscriberProfile,
+} from "@mailshot/shared";
+import type { Context, SQSBatchItemFailure, SQSBatchResponse, SQSEvent } from "aws-lambda";
+import { resolveConfig, requireUnsubscribeSecret } from "../lib/config.js";
 import {
   getSubscriberProfile,
   upsertSubscriberProfile,
@@ -12,65 +18,118 @@ import {
   deleteExecution,
   writeSendLog,
 } from "../lib/dynamo-client.js";
-import { renderTemplate, renderString } from "../lib/template-renderer.js";
+import { renderTemplateBundle, renderString } from "../lib/template-renderer.js";
 import { sendEmail } from "../lib/ses-sender.js";
 import { generateToken } from "../lib/unsubscribe-token.js";
 import { loadDisplayNames, resolveDisplayNames } from "../lib/display-names.js";
-import { createLogger } from "../lib/logger.js";
+import { createLogger, extractErrorFields, withHandlerLogger } from "../lib/logger.js";
 
 const logger = createLogger("send-email");
 const sfn = new SFNClient({});
 
+export function formatFromAddress(fromName: string | undefined, fromEmail: string): string {
+  const cleanEmail = fromEmail.replace(/[\r\n]/g, "").trim();
+  const cleanName = (fromName ?? "").replace(/[\r\n]/g, "").trim();
+  if (!cleanName) {
+    return cleanEmail;
+  }
+  const escapedName = cleanName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escapedName}" <${cleanEmail}>`;
+}
+
 export const handler = async (
   event: SendEmailInput | SQSEvent,
-): Promise<RegisterOutput | SendOutput | { completed: true } | void> => {
-  // SQS batch invocation (from broadcast queue)
-  if ("Records" in event) {
-    for (const record of event.Records) {
-      const payload = JSON.parse(record.body) as SendEmailInput;
-      await processEvent(payload);
-    }
-    return;
-  }
+  context?: Context,
+): Promise<RegisterOutput | SendOutput | { completed: true } | SQSBatchResponse> => {
+  return withHandlerLogger("send-email", context, async ({ elapsedMs }) => {
+    // SQS batch invocation (from broadcast queue) with ReportBatchItemFailures
+    if ("Records" in event) {
+      const batchItemFailures: SQSBatchItemFailure[] = [];
+      let processedCount = 0;
 
-  return processEvent(event);
+      for (const record of event.Records) {
+        try {
+          const payload = JSON.parse(record.body) as SendEmailInput;
+          await processEvent(payload, elapsedMs, { isBroadcast: true });
+          processedCount += 1;
+        } catch (err) {
+          logger.error("Failed to process SQS broadcast record", {
+            outcome: "record_error",
+            sqsMessageId: record.messageId,
+            ...extractErrorFields(err),
+          });
+          batchItemFailures.push({ itemIdentifier: record.messageId });
+        }
+      }
+
+      logger.info("SendEmail SQS batch complete", {
+        outcome: batchItemFailures.length === 0 ? "success" : "partial_failure",
+        recordCount: event.Records.length,
+        processedCount,
+        failureCount: batchItemFailures.length,
+        durationMs: elapsedMs(),
+      });
+
+      return { batchItemFailures };
+    }
+
+    return processEvent(event, elapsedMs, { isBroadcast: false });
+  });
 };
 
 async function processEvent(
   event: SendEmailInput,
+  elapsedMs: () => number,
+  options: { isBroadcast: boolean },
 ): Promise<RegisterOutput | SendOutput | { completed: true }> {
-  logger.info("SendEmail invoked", { action: event.action, email: event.subscriber.email });
+  const email = normalizeEmail(event.subscriber.email);
+  logger.debug("SendEmail action started", { action: event.action, email });
   const config = resolveConfig();
 
   switch (event.action) {
     case "register":
-      return handleRegister(event, config);
+      return handleRegister(event, config, elapsedMs);
     case "send":
-      return handleSend(event, config, event.sequenceId ?? "unknown");
-    case "fire_and_forget":
-      logger.info("Fire and forget", {
-        email: event.subscriber.email,
-        templateKey: event.templateKey,
-      });
-      await upsertSubscriberProfile(config.tableName, event.subscriber);
+      return handleSend(event, config, event.sequenceId ?? "unknown", elapsedMs);
+    case "fire_and_forget": {
+      const normalizedSubscriber = { ...event.subscriber, email };
+      let prefetchedProfile: SubscriberProfile | null | undefined;
+
+      if (options.isBroadcast) {
+        // Broadcast payloads carry a snapshot read at fan-out time. Do NOT
+        // overwrite an existing subscriber's newer attributes or tags.
+        prefetchedProfile = await getSubscriberProfile(config.tableName, email);
+        if (!prefetchedProfile) {
+          await upsertSubscriberProfile(config.tableName, normalizedSubscriber);
+        }
+      } else {
+        await upsertSubscriberProfile(config.tableName, normalizedSubscriber);
+      }
+
       return handleSend(
         {
           action: "send",
           templateKey: event.templateKey,
           subject: event.subject,
-          subscriber: event.subscriber,
+          subscriber: normalizedSubscriber,
           sender: event.sender,
           transactional: event.transactional,
         },
         config,
         event.sequenceId ?? "fire_and_forget",
+        elapsedMs,
+        prefetchedProfile,
       );
+    }
     case "complete":
-      logger.info("Completing sequence", {
-        email: event.subscriber.email,
+      await deleteExecution(config.tableName, email, event.sequenceId);
+      logger.info("Sequence execution completed", {
+        outcome: "completed",
+        action: "complete",
+        email,
         sequenceId: event.sequenceId,
+        durationMs: elapsedMs(),
       });
-      await deleteExecution(config.tableName, event.subscriber.email, event.sequenceId);
       return { completed: true };
   }
 }
@@ -78,41 +137,41 @@ async function processEvent(
 async function handleRegister(
   event: Extract<SendEmailInput, { action: "register" }>,
   config: ReturnType<typeof resolveConfig>,
+  elapsedMs: () => number,
 ): Promise<RegisterOutput> {
-  logger.info("Registering subscriber for sequence", {
-    email: event.subscriber.email,
-    sequenceId: event.sequenceId,
-    executionArn: event.executionArn,
-  });
+  const email = normalizeEmail(event.subscriber.email);
+  const normalizedSubscriber = { ...event.subscriber, email };
 
-  await upsertSubscriberProfile(config.tableName, event.subscriber);
+  await upsertSubscriberProfile(config.tableName, normalizedSubscriber);
 
   // Guard: don't start a sequence for suppressed subscribers, or unsubscribed subscribers on non-transactional sequences
-  const profile = await getSubscriberProfile(config.tableName, event.subscriber.email);
+  const profile = await getSubscriberProfile(config.tableName, email);
   if (profile?.unsubscribed && !event.transactional) {
-    logger.info("Skipping registration - subscriber unsubscribed", {
-      email: event.subscriber.email,
+    logger.info("Registration blocked - subscriber unsubscribed", {
+      outcome: "skipped_unsubscribed",
+      action: "register",
+      email,
       sequenceId: event.sequenceId,
+      durationMs: elapsedMs(),
     });
-    throw new Error(
-      `Cannot register sequence for unsubscribed subscriber: ${event.subscriber.email}`,
-    );
+    throw new Error(`Cannot register sequence for unsubscribed subscriber: ${email}`);
   }
   if (profile?.suppressed) {
-    logger.info("Skipping registration - subscriber suppressed", {
-      email: event.subscriber.email,
+    logger.info("Registration blocked - subscriber suppressed", {
+      outcome: "skipped_suppressed",
+      action: "register",
+      email,
       sequenceId: event.sequenceId,
+      durationMs: elapsedMs(),
     });
-    throw new Error(
-      `Cannot register sequence for suppressed subscriber: ${event.subscriber.email}`,
-    );
+    throw new Error(`Cannot register sequence for suppressed subscriber: ${email}`);
   }
 
   // Check for existing execution and stop it
-  const existing = await getExecution(config.tableName, event.subscriber.email, event.sequenceId);
+  const existing = await getExecution(config.tableName, email, event.sequenceId);
   if (existing) {
     logger.warn("Stopping existing execution before registering new one", {
-      email: event.subscriber.email,
+      email,
       sequenceId: event.sequenceId,
       oldArn: existing.executionArn,
       newArn: event.executionArn,
@@ -124,23 +183,31 @@ async function handleRegister(
           cause: "Replaced by new execution",
         }),
       );
-    } catch {
-      // Execution may already be stopped
+    } catch (err) {
+      logger.warn("Failed to stop previous execution (may already be stopped)", {
+        email,
+        sequenceId: event.sequenceId,
+        executionArn: existing.executionArn,
+        ...extractErrorFields(err),
+      });
     }
-    await deleteExecution(config.tableName, event.subscriber.email, event.sequenceId);
+    await deleteExecution(config.tableName, email, event.sequenceId);
   }
 
   await putExecution(
     config.tableName,
-    event.subscriber.email,
+    email,
     event.sequenceId,
     event.executionArn,
     event.transactional ?? false,
   );
 
-  logger.info("Registration complete", {
-    email: event.subscriber.email,
+  logger.info("Sequence registration complete", {
+    outcome: "registered",
+    action: "register",
+    email,
     sequenceId: event.sequenceId,
+    durationMs: elapsedMs(),
   });
   return { registered: true };
 }
@@ -149,39 +216,58 @@ async function handleSend(
   event: Extract<SendEmailInput, { action: "send" }>,
   config: ReturnType<typeof resolveConfig>,
   sequenceId: string = "unknown",
+  elapsedMs: () => number,
+  prefetchedProfile?: SubscriberProfile | null,
 ): Promise<SendOutput> {
+  const email = normalizeEmail(event.subscriber.email);
+
   // Resolve A/B variant if present
   let templateKey = event.templateKey ?? "";
   let subject = event.subject ?? "";
   if (event.variants?.length) {
-    const index = selectVariant(event.subscriber.email, sequenceId, event.variants.length);
+    const index = selectVariant(email, sequenceId, event.variants.length);
     templateKey = event.variants[index].templateKey;
     subject = event.variants[index].subject;
-    logger.info("Selected A/B variant", {
-      email: event.subscriber.email,
+    logger.debug("Selected A/B variant", {
+      email,
+      sequenceId,
       variantIndex: index,
       templateKey,
-      subject,
     });
   }
 
-  logger.info("Processing send", {
-    email: event.subscriber.email,
-    templateKey,
-    subject,
-    sequenceId,
-  });
-
-  const profile = await getSubscriberProfile(config.tableName, event.subscriber.email);
+  const profile =
+    prefetchedProfile !== undefined
+      ? prefetchedProfile
+      : await getSubscriberProfile(config.tableName, email);
 
   // Pre-send checks
   if (profile?.unsubscribed && !event.transactional) {
-    logger.info("Skipping send - subscriber unsubscribed", { email: event.subscriber.email });
+    logger.info("Email send skipped", {
+      outcome: "skipped_unsubscribed",
+      action: "send",
+      email,
+      sequenceId,
+      templateKey,
+      durationMs: elapsedMs(),
+    });
     return { sent: false, reason: "unsubscribed" };
   }
   if (profile?.suppressed) {
-    logger.info("Skipping send - subscriber suppressed", { email: event.subscriber.email });
+    logger.info("Email send skipped", {
+      outcome: "skipped_suppressed",
+      action: "send",
+      email,
+      sequenceId,
+      templateKey,
+      durationMs: elapsedMs(),
+    });
     return { sent: false, reason: "suppressed" };
+  }
+
+  const sender = event.sender;
+  if (!sender?.fromEmail) {
+    throw new Error("Missing sender.fromEmail in event payload");
   }
 
   // Load display names and build context
@@ -190,10 +276,31 @@ async function handleSend(
     (profile ? extractAttributes(profile) : null) ?? event.subscriber.attributes ?? {};
   const displayNames = resolveDisplayNames(displayNameMap, attributes as Record<string, unknown>);
 
-  const unsubscribeUrl = `${config.unsubscribeBaseUrl}?token=${generateToken(event.subscriber.email, config.unsubscribeSecret)}`;
+  const hasUnsubscribeBaseUrl = Boolean(config.unsubscribeBaseUrl);
+  const wantsListUnsubscribe = !event.transactional && sender.listUnsubscribe !== false;
+
+  if (wantsListUnsubscribe && !hasUnsubscribeBaseUrl) {
+    logger.warn(
+      "UNSUBSCRIBE_BASE_URL is empty for marketing send; omitting List-Unsubscribe headers",
+      {
+        email,
+        sequenceId,
+        templateKey,
+      },
+    );
+  }
+
+  const unsubscribeUrl = hasUnsubscribeBaseUrl
+    ? `${config.unsubscribeBaseUrl}?token=${generateToken(
+        email,
+        requireUnsubscribeSecret(config),
+        sequenceId,
+        templateKey,
+      )}`
+    : "";
 
   const context = {
-    email: event.subscriber.email,
+    email,
     firstName: event.subscriber.firstName,
     ...attributes,
     ...displayNames,
@@ -201,34 +308,33 @@ async function handleSend(
     currentYear: new Date().getFullYear(),
   };
 
-  const renderContext = context as Parameters<typeof renderTemplate>[2];
-  const htmlBody = await renderTemplate(config.templateBucket, templateKey, renderContext);
+  const renderContext = context as Parameters<typeof renderTemplateBundle>[2];
+  const { html: htmlBody, text: textBody } = await renderTemplateBundle(
+    config.templateBucket,
+    templateKey,
+    renderContext,
+  );
   const renderedSubject = await renderString(subject, renderContext);
 
-  const sender = event.sender;
-  if (!sender?.fromEmail) {
-    throw new Error("Missing sender.fromEmail in event payload");
-  }
-  const fromAddress = sender.fromName
-    ? `${sender.fromName} <${sender.fromEmail}>`
-    : sender.fromEmail;
+  const fromAddress = formatFromAddress(sender.fromName, sender.fromEmail);
 
   const messageId = await sendEmail({
     from: fromAddress,
-    to: event.subscriber.email,
+    to: email,
     subject: renderedSubject,
     htmlBody,
+    textBody,
     configurationSetName: config.sesConfigSet,
     unsubscribeUrl,
     replyToAddress: sender.replyToEmail || undefined,
     templateKey,
     sequenceId,
-    listUnsubscribe: event.transactional ? false : sender.listUnsubscribe,
+    listUnsubscribe: wantsListUnsubscribe && hasUnsubscribeBaseUrl,
   });
 
   await writeSendLog(
     config.tableName,
-    event.subscriber.email,
+    email,
     {
       templateKey,
       sequenceId,
@@ -238,11 +344,14 @@ async function handleSend(
     config.dataTtlDays,
   );
 
-  logger.info("Send complete", {
-    email: event.subscriber.email,
-    templateKey,
-    messageId,
+  logger.info("Email sent", {
+    outcome: "sent",
+    action: "send",
+    email,
     sequenceId,
+    templateKey,
+    sesMessageId: messageId,
+    durationMs: elapsedMs(),
   });
   return { sent: true, messageId };
 }

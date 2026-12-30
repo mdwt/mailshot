@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { SNSEvent } from "aws-lambda";
+import { unmarshall } from "@aws-sdk/util-dynamodb";
 
 const mockResolveConfig = vi.fn();
 const mockSend = vi.fn();
@@ -200,5 +201,76 @@ describe("engagement-handler", () => {
     await handler(event);
 
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("falls back to mail.tags when headers are undefined or custom headers are missing", async () => {
+    const event = snsEvent({
+      eventType: "Open",
+      mail: {
+        messageId: "msg-tags-1",
+        destination: ["Alice@Example.com"],
+        tags: {
+          templateKey: ["onboarding--day1"],
+          sequenceId: ["onboarding"],
+        },
+      },
+      open: { timestamp: "2026-01-15T10:00:00.000Z", userAgent: "Gmail" },
+    });
+
+    await handler(event);
+
+    expect(mockSend).toHaveBeenCalledOnce();
+    const item = unmarshall(mockSend.mock.calls[0][0].input.Item);
+    expect(item.PK).toBe("SUB#alice@example.com");
+    expect(item.SK).toMatch(/^EVT#2026-01-15T10:00:00\.000Z#open#[0-9a-f]{6}$/);
+    expect(item.templateKey).toBe("onboarding/day1");
+    expect(item.sequenceId).toBe("onboarding");
+    expect(mockIncrementSequenceCounter).toHaveBeenCalledWith("TestTable", "onboarding", "open");
+  });
+
+  it("records bounceType on EventsTable and excludes Transient bounces from bounceCount counter", async () => {
+    const transientEvent = snsEvent({
+      eventType: "Bounce",
+      mail: {
+        messageId: "msg-soft-bounce",
+        destination: ["user@example.com"],
+        headers: baseHeaders,
+      },
+      bounce: {
+        bounceType: "Transient",
+        bouncedRecipients: [{ emailAddress: "User@Example.com" }],
+        timestamp: "2026-01-15T10:00:00.000Z",
+      },
+    });
+
+    await handler(transientEvent);
+
+    expect(mockSend).toHaveBeenCalledOnce();
+    const softItem = unmarshall(mockSend.mock.calls[0][0].input.Item);
+    expect(softItem.PK).toBe("SUB#user@example.com");
+    expect(softItem.bounceType).toBe("Transient");
+    expect(mockIncrementSequenceCounter).not.toHaveBeenCalled();
+
+    mockSend.mockClear();
+    const permanentEvent = snsEvent({
+      eventType: "Bounce",
+      mail: {
+        messageId: "msg-hard-bounce",
+        destination: ["user@example.com"],
+        headers: baseHeaders,
+      },
+      bounce: {
+        bounceType: "Permanent",
+        bouncedRecipients: [{ emailAddress: "user@example.com" }],
+        timestamp: "2026-01-15T10:01:00.000Z",
+      },
+    });
+
+    await handler(permanentEvent);
+
+    expect(mockSend).toHaveBeenCalledOnce();
+    const hardItem = unmarshall(mockSend.mock.calls[0][0].input.Item);
+    expect(hardItem.bounceType).toBe("Permanent");
+    expect(mockIncrementSequenceCounter).toHaveBeenCalledWith("TestTable", "onboarding", "bounce");
   });
 });

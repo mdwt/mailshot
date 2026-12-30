@@ -45,6 +45,9 @@ const config: MailshotConfig = {
   snsTopicName: required("SNS_TOPIC_NAME"),
   unsubscribeSecret: required("UNSUBSCRIBE_SECRET"),
   dataTtlDays: process.env.DATA_TTL_DAYS ? parseInt(process.env.DATA_TTL_DAYS, 10) : undefined,
+  broadcastMaxConcurrency: process.env.BROADCAST_MAX_CONCURRENCY
+    ? parseInt(process.env.BROADCAST_MAX_CONCURRENCY, 10)
+    : undefined,
 };
 
 const definitions = loadSequenceConfigs();

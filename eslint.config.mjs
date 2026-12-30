@@ -14,6 +14,9 @@ export default tseslint.config(
       "**/*.d.ts",
       "templates/*/",
       "coverage/",
+      "apps/studio/.next/",
+      "apps/studio/next-env.d.ts",
+      "apps/docs/.next/",
     ],
   },
 

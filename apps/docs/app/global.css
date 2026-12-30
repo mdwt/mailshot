@@ -2,27 +2,120 @@
 @import "fumadocs-ui/css/neutral.css";
 @import "fumadocs-ui/css/preset.css";
 
-/* Hallmark · genre: modern-minimal · macrostructure: Workbench · theme: Quiet (project palette) · enrichment: typography only · nav: preserved (Fumadocs HomeLayout) · footer: Ft2 inline */
-
 @theme {
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* mailshot brand palette */
-  --color-ms-orange: #ff8c37;
-  --color-ms-blue: #4d90fe;
-  --color-ms-deep: #0f172a;
-  --color-ms-cyan: #22d3ee;
+  /* Mailshot crisp light & blue design system */
+  --color-ms-blue: #2563eb;
+  --color-ms-blue-oklch: oklch(0.54 0.17 258);
+  --color-ms-blue-hover: #1d4ed8;
+  --color-ms-blue-tint: #eff6ff;
+  --color-ms-ink: #18181b;
+  --color-ms-ink-muted: #52525b;
+  --color-ms-ink-subtle: #71717a;
+  --color-ms-surface: #ffffff;
+  --color-ms-surface-soft: #f8f9fb;
+  --color-ms-surface-muted: #f4f4f6;
+  --color-ms-border: rgba(0, 0, 0, 0.07);
+  --color-ms-border-strong: rgba(0, 0, 0, 0.12);
 
-  /* motion tokens */
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Fumadocs UI light-mode token overrides */
+  --color-fd-background: #ffffff;
+  --color-fd-foreground: #18181b;
+  --color-fd-card: #ffffff;
+  --color-fd-card-foreground: #18181b;
+  --color-fd-popover: #ffffff;
+  --color-fd-popover-foreground: #18181b;
+  --color-fd-muted: #f4f4f6;
+  --color-fd-muted-foreground: #52525b;
+  --color-fd-secondary: #f8f9fb;
+  --color-fd-secondary-foreground: #18181b;
+  --color-fd-accent: #eff6ff;
+  --color-fd-accent-foreground: #1d4ed8;
+  --color-fd-border: rgba(0, 0, 0, 0.08);
+  --color-fd-primary: #2563eb;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-ring: #2563eb;
+  --color-fd-overlay: rgba(24, 24, 27, 0.24);
+
+  /* Emil Kowalski smooth motion tokens */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-short: 200ms;
-  --dur-med: 320ms;
+  --dur-short: 180ms;
+  --dur-med: 280ms;
 }
 
-/* mobile safety belt — prevent any horizontal overflow at 320–414 px */
+:root {
+  color-scheme: light;
+  --color-fd-background: #ffffff;
+  --color-fd-foreground: #18181b;
+  --color-fd-card: #ffffff;
+  --color-fd-card-foreground: #18181b;
+  --color-fd-popover: #ffffff;
+  --color-fd-popover-foreground: #18181b;
+  --color-fd-muted: #f4f4f6;
+  --color-fd-muted-foreground: #52525b;
+  --color-fd-secondary: #f8f9fb;
+  --color-fd-secondary-foreground: #18181b;
+  --color-fd-accent: #eff6ff;
+  --color-fd-accent-foreground: #1d4ed8;
+  --color-fd-border: rgba(0, 0, 0, 0.08);
+  --color-fd-primary: #2563eb;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-ring: #2563eb;
+  --color-fd-overlay: rgba(24, 24, 27, 0.24);
+}
+
 html,
 body {
+  background-color: #ffffff;
+  color: #18181b;
+  font-family: var(--font-sans);
   overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background-color: #eff6ff;
+  color: #1d4ed8;
+}
+
+/* Keep Fumadocs home header & docs sidebar airy and light */
+#nd-nav {
+  background-color: rgba(255, 255, 255, 0.88);
+  border-bottom-color: rgba(0, 0, 0, 0.07);
+  backdrop-filter: blur(12px);
+}
+
+/* Keep documentation prose headings crisp charcoal ink rather than bright link blue */
+.prose :where(h1, h2, h3, h4),
+.prose :where(h1, h2, h3, h4) a {
+  color: #18181b;
+}
+
+#nd-sidebar {
+  background-color: #f8f9fb;
+  border-inline-end-color: rgba(0, 0, 0, 0.07);
+}
+
+/* Crisp rounded code blocks and cards inside docs */
+.prose pre,
+.prose figure {
+  border-radius: 0.75rem;
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+.prose a {
+  color: #2563eb;
+  text-decoration-color: rgba(37, 99, 235, 0.3);
+  text-underline-offset: 3px;
+  transition: color var(--dur-short) var(--ease-out),
+    text-decoration-color var(--dur-short) var(--ease-out);
+}
+
+.prose a:hover {
+  color: #1d4ed8;
+  text-decoration-color: #1d4ed8;
 }

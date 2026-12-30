@@ -3,5 +3,9 @@ import { HomeLayout } from "fumadocs-ui/layouts/home";
 import { baseOptions } from "../layout.config";
 
 export default function Layout({ children }: { children: ReactNode }) {
-  return <HomeLayout {...baseOptions}>{children}</HomeLayout>;
+  return (
+    <HomeLayout {...baseOptions} className="bg-white text-[#18181b]">
+      {children}
+    </HomeLayout>
+  );
 }

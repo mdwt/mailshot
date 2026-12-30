@@ -6,7 +6,7 @@ import {
   DeleteItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { subscriberPK, PROFILE_SK, tagPK } from "@mailshot/shared";
+import { normalizeEmail, subscriberPK, PROFILE_SK, tagPK } from "@mailshot/shared";
 import { createLogger } from "./logger.js";
 
 const logger = createLogger("tags");
@@ -37,10 +37,11 @@ function requireTags(tags: string[]): string[] {
 
 /** Returns the profile's current tags, or null when the profile does not exist. */
 async function readCurrentTags(tableName: string, email: string): Promise<string[] | null> {
+  const normalized = normalizeEmail(email);
   const result = await dynamo.send(
     new GetItemCommand({
       TableName: tableName,
-      Key: marshall({ PK: subscriberPK(email), SK: PROFILE_SK }),
+      Key: marshall({ PK: subscriberPK(normalized), SK: PROFILE_SK }),
       ProjectionExpression: "#tags",
       ExpressionAttributeNames: { "#tags": "tags" },
     }),
@@ -51,9 +52,10 @@ async function readCurrentTags(tableName: string, email: string): Promise<string
 }
 
 async function requireCurrentTags(tableName: string, email: string): Promise<string[]> {
-  const current = await readCurrentTags(tableName, email);
+  const normalized = normalizeEmail(email);
+  const current = await readCurrentTags(tableName, normalized);
   if (current === null) {
-    throw new Error(`Subscriber not found: ${email}`);
+    throw new Error(`Subscriber not found: ${normalized}`);
   }
   return current;
 }
@@ -70,20 +72,21 @@ interface TagDelta {
  * when nothing changed.
  */
 async function applyTagDelta(tableName: string, email: string, delta: TagDelta): Promise<void> {
+  const normalized = normalizeEmail(email);
   const { toAdd, toRemove, finalTags } = delta;
   if (toAdd.length === 0 && toRemove.length === 0) {
-    logger.debug("No tag changes", { email });
+    logger.debug("No tag changes", { email: normalized });
     return;
   }
 
-  const pk = subscriberPK(email);
+  const pk = subscriberPK(normalized);
   const now = new Date().toISOString();
 
   for (const tag of toAdd) {
     await dynamo.send(
       new PutItemCommand({
         TableName: tableName,
-        Item: marshall({ PK: tagPK(tag), SK: pk, email, taggedAt: now }),
+        Item: marshall({ PK: tagPK(tag), SK: pk, email: normalized, taggedAt: now }),
       }),
     );
   }
@@ -119,7 +122,11 @@ async function applyTagDelta(tableName: string, email: string, delta: TagDelta):
     );
   }
 
-  logger.info("Tags updated", { email, added: toAdd.length, removed: toRemove.length });
+  logger.debug("Tags updated", {
+    email: normalized,
+    added: toAdd.length,
+    removed: toRemove.length,
+  });
 }
 
 // ── Table-scoped primitives ────────────────────────────────────────────────
@@ -130,12 +137,13 @@ export async function addSubscriberTags(
   email: string,
   tags: string[],
 ): Promise<string[]> {
+  const normalized = normalizeEmail(email);
   const wanted = requireTags(tags);
-  const current = await requireCurrentTags(tableName, email);
+  const current = await requireCurrentTags(tableName, normalized);
   const have = new Set(current);
   const toAdd = wanted.filter((t) => !have.has(t));
   const finalTags = [...current, ...toAdd];
-  await applyTagDelta(tableName, email, { toAdd, toRemove: [], finalTags });
+  await applyTagDelta(tableName, normalized, { toAdd, toRemove: [], finalTags });
   return finalTags;
 }
 
@@ -145,11 +153,12 @@ export async function removeSubscriberTags(
   email: string,
   tags: string[],
 ): Promise<string[]> {
+  const normalized = normalizeEmail(email);
   const unwanted = new Set(requireTags(tags));
-  const current = await requireCurrentTags(tableName, email);
+  const current = await requireCurrentTags(tableName, normalized);
   const toRemove = current.filter((t) => unwanted.has(t));
   const finalTags = current.filter((t) => !unwanted.has(t));
-  await applyTagDelta(tableName, email, { toAdd: [], toRemove, finalTags });
+  await applyTagDelta(tableName, normalized, { toAdd: [], toRemove, finalTags });
   return finalTags;
 }
 
@@ -158,12 +167,13 @@ export async function removeSubscriberTags(
  * Tolerates a missing profile because it runs right after the PROFILE upsert.
  */
 export async function syncTags(tableName: string, email: string, newTags: string[]): Promise<void> {
-  logger.info("Syncing tags", { email, tagCount: newTags.length });
-  const current = (await readCurrentTags(tableName, email)) ?? [];
+  const normalized = normalizeEmail(email);
+  logger.debug("Syncing tags", { email: normalized, tagCount: newTags.length });
+  const current = (await readCurrentTags(tableName, normalized)) ?? [];
   const desired = normaliseTags(newTags);
   const have = new Set(current);
   const want = new Set(desired);
   const toAdd = desired.filter((t) => !have.has(t));
   const toRemove = current.filter((t) => !want.has(t));
-  await applyTagDelta(tableName, email, { toAdd, toRemove, finalTags: desired });
+  await applyTagDelta(tableName, normalized, { toAdd, toRemove, finalTags: desired });
 }

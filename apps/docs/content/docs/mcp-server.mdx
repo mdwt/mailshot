@@ -1,124 +1,120 @@
 ---
 title: MCP Server
-description: Manage subscribers, query engagement, preview templates, send broadcasts, and inspect sequences from Claude Code via the mailshot MCP server.
+description: Connect Claude Code or any MCP client to Mailshot with 25 tools over @mailshot/sdk/admin for subscribers, engagement, templates, sequences, and broadcasts.
 ---
 
-The MCP (Model Context Protocol) server lets you manage the entire email system through Claude Code. No dashboard, no CLI scripts - just talk to Claude.
+`@mailshot/mcp` is a thin Model Context Protocol (MCP) server built directly on top of [`@mailshot/sdk/admin`](/docs/architecture#control-plane). It exposes **25 tools** over stdio so Claude Code (or any MCP-compatible client) can inspect subscribers, query engagement, preview templates, and send or schedule broadcasts against the same AWS stack used by [Mailshot Studio](/docs/studio) and your application code.
 
 ## Setup
+
+Register the server with Claude Code:
 
 ```bash
 claude mcp add mailshot -- npx @mailshot/mcp
 ```
 
-The server uses your local AWS credentials. Make sure the credentials have access to DynamoDB, S3, SES, and Step Functions in the target region.
+`@mailshot/mcp` loads configuration via `loadAdminConfigFromEnv()` from `@mailshot/sdk/admin`, merging process environment variables with the nearest `.env` file in your project tree. It uses your local AWS credentials (`AWS_PROFILE` or the standard AWS SDK credential chain).
 
-Required environment variables (read from `.env` at repo root):
+### Environment variables
 
-- `REGION`
+Required:
+
+- `REGION` (or `AWS_REGION`, defaults to `us-east-1`)
+- `STACK_NAME`
 - `TABLE_NAME`
 - `EVENTS_TABLE_NAME`
 - `TEMPLATE_BUCKET_NAME`
+- `EVENT_BUS_NAME`
 
-## Tool categories
+Optional:
 
-### Subscribers
+- `AWS_PROFILE` — Named AWS CLI profile to use
+- `SES_CONFIG_SET_NAME` — SES configuration set name
+- `SCHEDULER_ROLE_ARN` — Required for `schedule_broadcast` (copy from the `BroadcastSchedulerRoleArn` CDK stack output)
+- `BROADCAST_FN_ARN` — Optional explicit ARN override for `BroadcastFn`
 
-| Tool                                   | Description                                                                |
-| -------------------------------------- | -------------------------------------------------------------------------- |
-| `get_subscriber(email)`                | Full view: profile, active executions, recent send log, suppression record |
-| `list_subscribers(status?, limit?)`    | Scan profiles filtered by status: `active`, `unsubscribed`, `suppressed`   |
-| `update_subscriber(email, attributes)` | Update profile attributes (does not affect unsubscribed/suppressed flags)  |
-| `delete_subscriber(email)`             | Remove all records from both tables                                        |
-| `unsubscribe_subscriber(email)`        | Mark as unsubscribed, stop all active executions                           |
-| `resubscribe_subscriber(email)`        | Clear unsubscribed flag and remove suppression record                      |
+## All 25 MCP tools
 
-### Suppression
+### Subscribers (6)
 
-| Tool                        | Description                                         |
-| --------------------------- | --------------------------------------------------- |
-| `list_suppressed()`         | Scan for all suppression records                    |
-| `remove_suppression(email)` | Delete suppression record and clear suppressed flag |
+| Tool                                   | Description                                                                        |
+| -------------------------------------- | ---------------------------------------------------------------------------------- |
+| `get_subscriber(email)`                | Full subscriber view: profile, active executions, recent send log, and suppression |
+| `list_subscribers(status?, limit?)`    | List profiles filtered by status: `active`, `unsubscribed`, `suppressed`, or `all` |
+| `update_subscriber(email, attributes)` | Update attribute key-value pairs on a subscriber profile                           |
+| `delete_subscriber(email)`             | Remove all records for a subscriber across both DynamoDB tables                    |
+| `unsubscribe_subscriber(email)`        | Mark as unsubscribed and stop all active Step Functions executions                 |
+| `resubscribe_subscriber(email)`        | Clear the unsubscribed flag on a subscriber profile                                |
 
-### Engagement
+### Suppression (2)
 
-| Tool                                                                         | Description                                                            |
-| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `get_subscriber_events(email, eventType?, startDate?, endDate?, limit?)`     | Query events for a subscriber                                          |
-| `get_template_events(templateKey, eventType?, startDate?, endDate?, limit?)` | Query events across subscribers for a template (via TemplateIndex GSI) |
-| `get_sequence_events(sequenceId, eventType?, startDate?, endDate?, limit?)`  | Scan events for a sequence                                             |
-| `get_delivery_stats(startDate, endDate)`                                     | Aggregate counts by event type                                         |
+| Tool                        | Description                                              |
+| --------------------------- | -------------------------------------------------------- |
+| `list_suppressed(limit?)`   | List suppressed subscribers                              |
+| `remove_suppression(email)` | Delete the suppression record and clear `suppressed`     |
 
-### Sequences
+### Engagement (4)
 
-| Tool                                                  | Description                                                                                                                   |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `list_sequences()`                                    | List deployed sequences (template prefixes + state machines), each with `activeExecutionCount` of subscribers currently in it |
-| `list_sequence_subscribers(sequenceId, limit?)`       | Show subscribers currently running in a sequence (active executions, newest first). Powered by the inverted `EXEC#<seq>` row. |
-| `export_sequence(sequenceId)`                         | Reverse-parse a deployed sequence's ASL back to a `SequenceDefinition`, including templates and EventBridge trigger config    |
+| Tool                                                                         | Description                                                                        |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `get_subscriber_events(email, eventType?, startDate?, endDate?, limit?)`     | Query engagement events (`delivery`, `open`, `click`, `bounce`, `complaint`, `reply`) for a subscriber |
+| `get_template_events(templateKey, eventType?, startDate?, endDate?, limit?)` | Query engagement events across subscribers for a template (via `TemplateIndex` GSI) |
+| `get_sequence_events(sequenceId, eventType?, startDate?, endDate?, limit?)`  | Query engagement events across all templates in a sequence                         |
+| `get_delivery_stats(startDate, endDate)`                                     | Aggregate delivery, open, click, bounce, complaint, and reply counts for a range   |
 
-### Templates
+### Templates (3)
 
-| Tool                                                            | Description                                               |
-| --------------------------------------------------------------- | --------------------------------------------------------- |
-| `list_templates()`                                              | List all templates in S3                                  |
-| `preview_template(templateKey, email, firstName?, attributes?)` | Fetch from S3, render with LiquidJS using subscriber data |
-| `validate_template(templateKey)`                                | Check template exists and renders without errors          |
+| Tool                                    | Description                                                              |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| `list_templates(prefix?)`               | List template keys stored in S3, optionally filtered by key prefix       |
+| `preview_template(templateKey, email)`  | Fetch a template from S3 and render LiquidJS using the subscriber's data |
+| `validate_template(templateKey)`        | Verify a template exists in S3 and compiles with valid LiquidJS syntax   |
 
-### Broadcasts
+### Sequences (3)
 
-| Tool                                                                                                                                                                  | Description                                                                                                                                              |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `send_broadcast(broadcastId, templateKey, subject, senderFromEmail, senderFromName, senderReplyToEmail?, listUnsubscribe?, filterTags?, filterAttributes?, dryRun?)` | Invoke BroadcastFn directly to resolve subscribers and fan out via SQS. Set `dryRun: true` to preview audience size without sending.                     |
-| `get_broadcast(broadcastId)`                                                                                                                                          | Get a broadcast record with config, filters, `audienceSize`, and live counters (`deliveryCount`, `openCount`, `clickCount`, `bounceCount`, `complaintCount`). |
-| `list_broadcasts(limit?)`                                                                                                                                             | List recent broadcasts (most recent first), each merged with its live counters.                                                                          |
+| Tool                                            | Description                                                                                                                   |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `list_sequences()`                              | Discover deployed sequences (S3 prefixes + Step Functions state machines) with active subscriber execution counts             |
+| `export_sequence(sequenceId)`                   | Reverse-parse a deployed sequence's ASL into a `SequenceDefinition`, including templates and EventBridge trigger config       |
+| `list_sequence_subscribers(sequenceId, limit?)` | List subscribers currently running in a sequence (newest first), powered by the inverted `EXEC#<seq>` index                   |
 
-### System
+### Broadcasts (5)
 
-| Tool                                                         | Description                                 |
-| ------------------------------------------------------------ | ------------------------------------------- |
-| `get_failed_executions(stateMachineArn, startDate?, limit?)` | List failed Step Functions executions       |
-| `get_delivery_stats(startDate, endDate)`                     | Delivery/open/click/bounce/complaint counts |
+| Tool                                                                                                                                                                         | Description                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send_broadcast(broadcastId, templateKey, subject, senderFromEmail, senderFromName, senderReplyToEmail?, listUnsubscribe?, filterTags?, filterAttributes?, dryRun?)`       | Invoke `BroadcastFn` directly to resolve matching subscribers and fan out via SQS. Pass `dryRun: true` to preview audience size first.        |
+| `schedule_broadcast(broadcastId, templateKey, subject, scheduledAt, senderFromEmail, senderFromName, senderReplyToEmail?, listUnsubscribe?, filterTags?, filterAttributes?)` | Schedule a one-off broadcast for a future ISO 8601 UTC timestamp via AWS EventBridge Scheduler. Runs a dry-run first to record audience size. |
+| `cancel_scheduled_broadcast(broadcastId)`                                                                                                                                    | Delete the EventBridge Schedule for a pending broadcast and mark its record cancelled                                                           |
+| `get_broadcast(broadcastId)`                                                                                                                                                 | Fetch a broadcast record with config, filters, audience size, schedule metadata, and live engagement counters                                   |
+| `list_broadcasts(limit?)`                                                                                                                                                    | List recent broadcasts (most recent first), merged with live engagement counters                                                                |
 
-### Skills
+### System health (1)
 
-| Tool                       | Description                                                                                                                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sync_skills(projectRoot?)` | Refresh `.claude/skills/` from the canonical files shipped with `@mailshot/skills`. Defaults to the current working directory. Overwrites existing files — git is the safety net for local edits. |
+| Tool                                                         | Description                                   |
+| ------------------------------------------------------------ | --------------------------------------------- |
+| `get_failed_executions(stateMachineArn, startDate?, limit?)` | List recent failed Step Functions executions  |
 
-## Example conversations
+### Skills (1)
 
-### "How is the onboarding sequence performing?"
+| Tool                       | Description                                                                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync_skills(projectRoot?)` | Refresh `.claude/skills/` from the canonical files shipped with `@mailshot/skills`. Overwrites local files (recoverable via git).        |
 
-Claude uses `get_delivery_stats` and `get_template_events` to pull open rates, click rates, and bounce rates for each template in the sequence.
+## Example prompts
 
-### "Who is currently in the onboarding sequence?"
-
-Claude uses `list_sequence_subscribers` to return a list of subscribers with active executions in `onboarding`, including when each one started and their execution ARN. The `/inspect-sequence` skill wraps this with engagement and recent failures.
-
-### "Show me everyone who bounced this week"
-
-Claude uses `list_suppressed` and `get_subscriber_events` to identify bounced subscribers and show the bounce details.
-
-### "Unsubscribe user@example.com and show me their history"
-
-Claude uses `get_subscriber` to show the full profile, then `unsubscribe_subscriber` to mark them as unsubscribed and stop executions.
-
-### "Preview the welcome email for user@example.com"
-
-Claude uses `preview_template` to render the template with the subscriber's actual profile data and shows the HTML output.
-
-### "Are there any failed executions?"
-
-Claude uses `get_failed_executions` to check each state machine for failures and reports the details.
+- **"How is the onboarding sequence performing this week?"** — Uses `get_delivery_stats` and `get_sequence_events` / `get_template_events` to report opens, clicks, and bounces.
+- **"Who is currently in the onboarding sequence?"** — Uses `list_sequence_subscribers` to list active executions and start times.
+- **"Schedule our May product update for `2026-05-01T14:00:00Z` to subscribers tagged `changelog`."** — Uses `schedule_broadcast` after dry-running audience size.
+- **"Cancel the `may-product-update` broadcast."** — Calls `cancel_scheduled_broadcast` to remove the EventBridge Schedule before it fires.
+- **"Preview `onboarding/welcome` for `ada@example.com`."** — Calls `preview_template` with live DynamoDB attributes.
+- **"Are there any failed executions?"** — Calls `get_failed_executions` across your deployed state machines.
 
 ## How it works
 
-The MCP server is a Node.js process that communicates with Claude Code over stdio using the Model Context Protocol. It:
+`@mailshot/mcp` holds no database or state of its own:
 
-1. Registers tools with Zod schemas for input validation
-2. Receives tool calls from Claude Code
-3. Executes AWS SDK calls using local credentials
-4. Returns structured results
+1. Loads stack configuration via `loadAdminConfigFromEnv()` from `@mailshot/sdk/admin`.
+2. Instantiates a single `MailshotAdmin` client.
+3. Registers 25 Zod-validated MCP tools that delegate directly to `admin.subscribers`, `admin.suppression`, `admin.engagement`, `admin.templates`, `admin.sequences`, `admin.broadcasts`, and `syncSkills`.
 
-The server has no state of its own - it's a thin wrapper over AWS APIs, purpose-built for the operations you need when managing email sequences.
+Because `@mailshot/mcp` and Mailshot Studio share `@mailshot/sdk/admin`, every operation behaves identically whether triggered from Studio, Claude Code, or your own TypeScript scripts.

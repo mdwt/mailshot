@@ -9,6 +9,10 @@
       "@mailshot/handlers",
       "@mailshot/cdk",
       "@mailshot/mcp",
+      "@mailshot/sdk",
+      "@mailshot/email-components",
+      "@mailshot/ai",
+      "@mailshot/studio",
       "@mailshot/skills",
       "create-mailshot"
     ]

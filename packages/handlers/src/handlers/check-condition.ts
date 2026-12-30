@@ -1,77 +1,75 @@
-import type { CheckConditionInput, CheckConditionOutput } from "@mailshot/shared";
+import type { Context } from "aws-lambda";
+import {
+  normalizeEmail,
+  type CheckConditionInput,
+  type CheckConditionOutput,
+} from "@mailshot/shared";
 import { resolveConfig } from "../lib/config.js";
 import { getSubscriberProfile, hasBeenSent } from "../lib/dynamo-client.js";
-import { createLogger } from "../lib/logger.js";
+import { createLogger, withHandlerLogger } from "../lib/logger.js";
 
 const logger = createLogger("check-condition");
 
-export const handler = async (event: CheckConditionInput): Promise<CheckConditionOutput> => {
-  logger.info("CheckCondition invoked", {
-    check: event.check,
-    email: event.subscriber.email,
-    field: event.field,
-    value: event.value,
-    templateKey: event.templateKey,
+export const handler = async (
+  event: CheckConditionInput,
+  context?: Context,
+): Promise<CheckConditionOutput> => {
+  return withHandlerLogger("check-condition", context, async ({ elapsedMs }) => {
+    const email = normalizeEmail(event.subscriber.email);
+    logger.debug("CheckCondition invoked", {
+      check: event.check,
+      email,
+      field: event.field,
+      templateKey: event.templateKey,
+    });
+
+    const config = resolveConfig();
+    let result = false;
+
+    switch (event.check) {
+      case "subscriber_field_exists": {
+        const profile = await getSubscriberProfile(config.tableName, email);
+        if (profile && event.field) {
+          const value = profile[event.field];
+          result = value !== undefined && value !== null && value !== "";
+        }
+        break;
+      }
+
+      case "subscriber_field_equals": {
+        const profile = await getSubscriberProfile(config.tableName, email);
+        if (profile && event.field) {
+          result = profile[event.field] === event.value;
+        }
+        break;
+      }
+
+      case "has_been_sent": {
+        if (event.templateKey) {
+          result = await hasBeenSent(config.tableName, email, event.templateKey);
+        }
+        break;
+      }
+
+      default:
+        logger.warn("Unknown check type", {
+          outcome: "unknown_check",
+          check: event.check,
+          email,
+          durationMs: elapsedMs(),
+        });
+        return { result: false };
+    }
+
+    logger.info("Condition evaluated", {
+      outcome: result ? "matched" : "not_matched",
+      check: event.check,
+      email,
+      ...(event.field ? { field: event.field } : {}),
+      ...(event.templateKey ? { templateKey: event.templateKey } : {}),
+      result,
+      durationMs: elapsedMs(),
+    });
+    return { result };
   });
-
-  const config = resolveConfig();
-
-  switch (event.check) {
-    case "subscriber_field_exists": {
-      const profile = await getSubscriberProfile(config.tableName, event.subscriber.email);
-      if (!profile || !event.field) {
-        logger.debug("Field exists check - no profile or no field", {
-          profileFound: !!profile,
-          field: event.field,
-        });
-        return { result: false };
-      }
-      const value = profile[event.field];
-      const result = value !== undefined && value !== null && value !== "";
-      logger.info("Field exists check result", {
-        email: event.subscriber.email,
-        field: event.field,
-        result,
-      });
-      return { result };
-    }
-
-    case "subscriber_field_equals": {
-      const profile = await getSubscriberProfile(config.tableName, event.subscriber.email);
-      if (!profile || !event.field) {
-        logger.debug("Field equals check - no profile or no field", {
-          profileFound: !!profile,
-          field: event.field,
-        });
-        return { result: false };
-      }
-      const result = profile[event.field] === event.value;
-      logger.info("Field equals check result", {
-        email: event.subscriber.email,
-        field: event.field,
-        expectedValue: event.value,
-        actualValue: profile[event.field],
-        result,
-      });
-      return { result };
-    }
-
-    case "has_been_sent": {
-      if (!event.templateKey) {
-        logger.debug("Has been sent check - no templateKey provided");
-        return { result: false };
-      }
-      const sent = await hasBeenSent(config.tableName, event.subscriber.email, event.templateKey);
-      logger.info("Has been sent check result", {
-        email: event.subscriber.email,
-        templateKey: event.templateKey,
-        result: sent,
-      });
-      return { result: sent };
-    }
-
-    default:
-      logger.warn("Unknown check type", { check: event.check });
-      return { result: false };
-  }
 };

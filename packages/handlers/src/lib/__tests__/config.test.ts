@@ -11,10 +11,8 @@ afterEach(() => {
 });
 
 describe("resolveConfig", () => {
-  // Re-import each test to pick up fresh env
-  async function loadResolveConfig() {
-    const mod = await import("../config.js");
-    return mod.resolveConfig;
+  async function loadConfigModule() {
+    return import("../config.js");
   }
 
   it("reads all config from environment variables", async () => {
@@ -25,7 +23,7 @@ describe("resolveConfig", () => {
     process.env.UNSUBSCRIBE_BASE_URL = "https://unsub.example.com";
     process.env.UNSUBSCRIBE_SECRET = "secret123";
 
-    const resolveConfig = await loadResolveConfig();
+    const { resolveConfig } = await loadConfigModule();
     const config = resolveConfig();
 
     expect(config).toEqual({
@@ -37,11 +35,11 @@ describe("resolveConfig", () => {
       unsubscribeSecret: "secret123",
       eventBusName: "",
       dataTtlDays: undefined,
+      replyForwardTo: undefined,
     });
   });
 
   it("throws when a required variable is missing", async () => {
-    // Set all but TABLE_NAME
     process.env.EVENTS_TABLE_NAME = "EventsTable";
     process.env.TEMPLATE_BUCKET = "my-bucket";
     process.env.SES_CONFIG_SET = "my-config-set";
@@ -49,21 +47,30 @@ describe("resolveConfig", () => {
     process.env.UNSUBSCRIBE_SECRET = "secret123";
     delete process.env.TABLE_NAME;
 
-    const resolveConfig = await loadResolveConfig();
+    const { resolveConfig } = await loadConfigModule();
     expect(() => resolveConfig()).toThrow("Missing required environment variable: TABLE_NAME");
   });
 
-  it("defaults unsubscribeBaseUrl to empty string when not set", async () => {
+  it("defaults unsubscribeBaseUrl and unsubscribeSecret to empty string when not set", async () => {
     process.env.TABLE_NAME = "MainTable";
     process.env.EVENTS_TABLE_NAME = "EventsTable";
     process.env.TEMPLATE_BUCKET = "my-bucket";
     process.env.SES_CONFIG_SET = "my-config-set";
-    process.env.UNSUBSCRIBE_SECRET = "secret123";
     delete process.env.UNSUBSCRIBE_BASE_URL;
+    delete process.env.UNSUBSCRIBE_SECRET;
 
-    const resolveConfig = await loadResolveConfig();
+    const { resolveConfig, requireUnsubscribeSecret } = await loadConfigModule();
     const config = resolveConfig();
 
     expect(config.unsubscribeBaseUrl).toBe("");
+    expect(config.unsubscribeSecret).toBe("");
+    expect(() => requireUnsubscribeSecret(config)).toThrow(
+      "Missing required environment variable: UNSUBSCRIBE_SECRET",
+    );
+  });
+
+  it("returns secret from requireUnsubscribeSecret when present", async () => {
+    const { requireUnsubscribeSecret } = await loadConfigModule();
+    expect(requireUnsubscribeSecret({ unsubscribeSecret: "s3cr3t" })).toBe("s3cr3t");
   });
 });

@@ -24,6 +24,7 @@ export interface LambdasProps {
   replyForwardTo?: string;
   broadcastFnName: string;
   tagsFnName: string;
+  broadcastMaxConcurrency?: number;
   logLevel?: string;
   handlersPath?: string;
 }
@@ -37,6 +38,7 @@ export class LambdasConstruct extends Construct {
   public readonly sequenceExitFn: nodejs.NodejsFunction;
   public readonly subscribeFn: nodejs.NodejsFunction;
   public readonly broadcastFn: nodejs.NodejsFunction;
+  public readonly broadcastSchedulerRole: iam.Role;
   public readonly tagsFn: nodejs.NodejsFunction;
   public readonly broadcastQueue: sqs.Queue;
   public readonly replyHandlerFn?: nodejs.NodejsFunction;
@@ -74,7 +76,6 @@ export class LambdasConstruct extends Construct {
       EVENTS_TABLE_NAME: props.eventsTable.tableName,
       TEMPLATE_BUCKET: props.templateBucket.bucketName,
       SES_CONFIG_SET: props.sesConfigSetName,
-      UNSUBSCRIBE_SECRET: props.unsubscribeSecret,
       EVENT_BUS_NAME: props.eventBusName ?? "",
       ...(props.dataTtlDays !== undefined ? { DATA_TTL_DAYS: String(props.dataTtlDays) } : {}),
     };
@@ -86,7 +87,10 @@ export class LambdasConstruct extends Construct {
       runtime: lambda.Runtime.NODEJS_22_X,
       memorySize: 256,
       timeout: cdk.Duration.seconds(30),
-      environment: commonEnv,
+      environment: {
+        ...commonEnv,
+        UNSUBSCRIBE_SECRET: props.unsubscribeSecret,
+      },
       bundling: commonBundling,
     });
 
@@ -123,18 +127,16 @@ export class LambdasConstruct extends Construct {
       runtime: lambda.Runtime.NODEJS_22_X,
       memorySize: 128,
       timeout: cdk.Duration.seconds(10),
-      environment: commonEnv,
+      environment: {
+        ...commonEnv,
+        EVENTS_TABLE_NAME: props.eventsTable.tableName,
+        UNSUBSCRIBE_SECRET: props.unsubscribeSecret,
+      },
       bundling: commonBundling,
     });
 
     props.table.grantReadWriteData(this.unsubscribeFn);
-    // ses:PutSuppressedDestination does not support resource-level permissions - * is required
-    this.unsubscribeFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["ses:PutSuppressedDestination"],
-        resources: ["*"],
-      }),
-    );
+    props.eventsTable.grantWriteData(this.unsubscribeFn);
 
     const fnUrl = this.unsubscribeFn.addFunctionUrl({
       authType: lambda.FunctionUrlAuthType.NONE,
@@ -239,6 +241,8 @@ export class LambdasConstruct extends Construct {
     this.sendEmailFn.addEventSource(
       new lambdaEventSources.SqsEventSource(this.broadcastQueue, {
         batchSize: 1,
+        maxConcurrency: props.broadcastMaxConcurrency ?? 10,
+        reportBatchItemFailures: true,
       }),
     );
 
@@ -262,6 +266,12 @@ export class LambdasConstruct extends Construct {
 
     props.table.grantReadWriteData(this.broadcastFn);
     this.broadcastQueue.grantSendMessages(this.broadcastFn);
+
+    // Role assumed by EventBridge Scheduler for scheduled broadcasts
+    this.broadcastSchedulerRole = new iam.Role(this, "BroadcastSchedulerRole", {
+      assumedBy: new iam.ServicePrincipal("scheduler.amazonaws.com"),
+    });
+    this.broadcastFn.grantInvoke(this.broadcastSchedulerRole);
 
     // ── ReplyHandlerFn (opt-in, requires replyTopic) ─────────────────
     if (props.replyTopic) {

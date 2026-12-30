@@ -1,10 +1,20 @@
 import type { BaseLayoutProps } from "fumadocs-ui/layouts/shared";
+import { MailshotLogo } from "@/components/brand-mark";
 
 export const baseOptions: BaseLayoutProps = {
   nav: {
-    title: "mailshot",
+    title: <MailshotLogo size={24} />,
+    transparentMode: "none",
+  },
+  themeSwitch: {
+    enabled: false,
   },
   links: [
+    {
+      text: "Studio",
+      url: "/#studio",
+      active: "none",
+    },
     {
       text: "Docs",
       url: "/docs",

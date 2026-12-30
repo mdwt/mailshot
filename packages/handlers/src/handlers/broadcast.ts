@@ -1,5 +1,11 @@
 import { SQSClient, SendMessageBatchCommand } from "@aws-sdk/client-sqs";
-import type { BroadcastInput, FireAndForgetInput, SubscriberProfile } from "@mailshot/shared";
+import type { Context } from "aws-lambda";
+import type {
+  BroadcastInput,
+  BroadcastResult,
+  FireAndForgetInput,
+  SubscriberProfile,
+} from "@mailshot/shared";
 import { resolveConfig } from "../lib/config.js";
 import {
   getSubscriberEmailsByTag,
@@ -7,111 +13,190 @@ import {
   scanActiveSubscribers,
   extractAttributes,
   writeBroadcastRecord,
+  markScheduledBroadcastSent,
 } from "../lib/dynamo-client.js";
-import { createLogger } from "../lib/logger.js";
+import { createLogger, withHandlerLogger } from "../lib/logger.js";
 
 const logger = createLogger("broadcast");
 const sqs = new SQSClient({});
 
-interface BroadcastResult {
-  broadcastId: string;
-  audienceSize: number;
-  dryRun: boolean;
-}
+const MAX_SQS_RETRIES = 3;
+const SQS_RETRY_BASE_MS = 50;
 
-export const handler = async (event: BroadcastInput): Promise<BroadcastResult> => {
-  logger.info("Broadcast requested", {
-    broadcastId: event.broadcastId,
-    templateKey: event.templateKey,
-    filters: event.filters,
-    dryRun: event.dryRun ?? false,
-  });
-
-  const config = resolveConfig();
-
-  // ── Build subscriber list ──────────────────────────────────────────────
-  const subscribers = await resolveSubscribers(config.tableName, event);
-
-  logger.info("Subscribers resolved", {
-    broadcastId: event.broadcastId,
-    count: subscribers.length,
-  });
-
-  if (event.dryRun) {
-    return { broadcastId: event.broadcastId, audienceSize: subscribers.length, dryRun: true };
-  }
-
-  if (subscribers.length === 0) {
-    await writeBroadcastRecord(config.tableName, {
+export const handler = async (
+  event: BroadcastInput,
+  context?: Context,
+): Promise<BroadcastResult> => {
+  return withHandlerLogger("broadcast", context, async ({ elapsedMs }) => {
+    logger.debug("Broadcast requested", {
       broadcastId: event.broadcastId,
       templateKey: event.templateKey,
-      subject: event.subject,
-      sender: event.sender,
       filters: event.filters,
-      audienceSize: 0,
+      dryRun: event.dryRun ?? false,
     });
-    return { broadcastId: event.broadcastId, audienceSize: 0, dryRun: false };
-  }
 
-  // ── Fan out via SQS ────────────────────────────────────────────────────
-  const queueUrl = process.env.BROADCAST_QUEUE_URL;
-  if (!queueUrl) {
-    throw new Error("BROADCAST_QUEUE_URL environment variable is required");
-  }
+    const config = resolveConfig();
 
-  const batchSize = 10; // SQS SendMessageBatch max
+    // ── Build subscriber list ──────────────────────────────────────────────
+    const subscribers = await resolveSubscribers(config.tableName, event);
 
-  for (let i = 0; i < subscribers.length; i += batchSize) {
-    const batch = subscribers.slice(i, i + batchSize);
-    const entries = batch.map((sub, idx) => {
-      const payload: FireAndForgetInput = {
-        action: "fire_and_forget",
+    logger.debug("Subscribers resolved", {
+      broadcastId: event.broadcastId,
+      audienceSize: subscribers.length,
+    });
+
+    if (event.dryRun) {
+      logger.info("Broadcast dry run complete", {
+        outcome: "dry_run",
+        broadcastId: event.broadcastId,
         templateKey: event.templateKey,
-        subject: event.subject,
-        sender: event.sender,
-        sequenceId: event.broadcastId,
-        subscriber: {
-          email: sub.email,
-          firstName: sub.firstName,
-          attributes: extractAttributes(sub),
-          tags: Array.isArray(sub.tags) ? (sub.tags as string[]) : undefined,
-        },
-      };
-      return {
-        Id: String(i + idx),
-        MessageBody: JSON.stringify(payload),
-      };
+        audienceSize: subscribers.length,
+        durationMs: elapsedMs(),
+      });
+      return { broadcastId: event.broadcastId, audienceSize: subscribers.length, dryRun: true };
+    }
+
+    if (subscribers.length === 0) {
+      await recordBroadcastSent(config.tableName, event, 0);
+      logger.info("Broadcast complete with empty audience", {
+        outcome: "empty_audience",
+        broadcastId: event.broadcastId,
+        templateKey: event.templateKey,
+        audienceSize: 0,
+        durationMs: elapsedMs(),
+      });
+      return { broadcastId: event.broadcastId, audienceSize: 0, dryRun: false };
+    }
+
+    // ── Fan out via SQS ────────────────────────────────────────────────────
+    const queueUrl = process.env.BROADCAST_QUEUE_URL;
+    if (!queueUrl) {
+      throw new Error("BROADCAST_QUEUE_URL environment variable is required");
+    }
+
+    const batchSize = 10; // SQS SendMessageBatch max
+
+    for (let i = 0; i < subscribers.length; i += batchSize) {
+      const batch = subscribers.slice(i, i + batchSize);
+      const entries = batch.map((sub, idx) => {
+        const payload: FireAndForgetInput = {
+          action: "fire_and_forget",
+          templateKey: event.templateKey,
+          subject: event.subject,
+          sender: event.sender,
+          sequenceId: event.broadcastId,
+          subscriber: {
+            email: sub.email,
+            firstName: sub.firstName,
+            attributes: extractAttributes(sub),
+            tags: Array.isArray(sub.tags) ? (sub.tags as string[]) : undefined,
+          },
+        };
+        return {
+          Id: String(i + idx),
+          MessageBody: JSON.stringify(payload),
+        };
+      });
+
+      await sendSqsBatchWithRetry(queueUrl, entries, event.broadcastId);
+    }
+
+    // ── Record broadcast completion ─────────────────────────────────────────
+    await recordBroadcastSent(config.tableName, event, subscribers.length);
+
+    logger.info("Broadcast queued", {
+      outcome: "queued",
+      broadcastId: event.broadcastId,
+      templateKey: event.templateKey,
+      audienceSize: subscribers.length,
+      durationMs: elapsedMs(),
     });
 
-    await sqs.send(
+    return {
+      broadcastId: event.broadcastId,
+      audienceSize: subscribers.length,
+      dryRun: false,
+    };
+  });
+};
+
+async function sendSqsBatchWithRetry(
+  queueUrl: string,
+  entries: Array<{ Id: string; MessageBody: string }>,
+  broadcastId: string,
+): Promise<void> {
+  const entryMap = new Map(entries.map((entry) => [entry.Id, entry]));
+  let pending = entries;
+  let attempt = 0;
+
+  while (pending.length > 0) {
+    const result = await sqs.send(
       new SendMessageBatchCommand({
         QueueUrl: queueUrl,
-        Entries: entries,
+        Entries: pending,
       }),
     );
+
+    const failed = result.Failed ?? [];
+    if (failed.length === 0) {
+      return;
+    }
+
+    attempt += 1;
+    if (attempt > MAX_SQS_RETRIES) {
+      logger.error("SQS SendMessageBatch failed after max retries", {
+        broadcastId,
+        failedCount: failed.length,
+        attempts: attempt,
+        failures: failed.map((f) => ({
+          id: f.Id,
+          code: f.Code,
+          message: f.Message,
+          senderFault: f.SenderFault,
+        })),
+      });
+      throw new Error(
+        `Failed to enqueue ${failed.length} broadcast message(s) after ${MAX_SQS_RETRIES} retries`,
+      );
+    }
+
+    logger.warn("Retrying failed SQS SendMessageBatch entries", {
+      broadcastId,
+      failedCount: failed.length,
+      attempt,
+    });
+
+    const delayMs = SQS_RETRY_BASE_MS * 2 ** (attempt - 1);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+    pending = failed
+      .map((f) => (f.Id ? entryMap.get(f.Id) : undefined))
+      .filter((e): e is { Id: string; MessageBody: string } => e !== undefined);
+  }
+}
+
+async function recordBroadcastSent(
+  tableName: string,
+  event: BroadcastInput,
+  audienceSize: number,
+): Promise<void> {
+  if (event.scheduleName) {
+    const updated = await markScheduledBroadcastSent(tableName, event.broadcastId, audienceSize);
+    if (updated) {
+      return;
+    }
   }
 
-  // ── Write broadcast record ──────────────────────────────────────────────
-  await writeBroadcastRecord(config.tableName, {
+  await writeBroadcastRecord(tableName, {
     broadcastId: event.broadcastId,
     templateKey: event.templateKey,
     subject: event.subject,
     sender: event.sender,
     filters: event.filters,
-    audienceSize: subscribers.length,
+    audienceSize,
+    status: "sent",
   });
-
-  logger.info("Broadcast sent", {
-    broadcastId: event.broadcastId,
-    audienceSize: subscribers.length,
-  });
-
-  return {
-    broadcastId: event.broadcastId,
-    audienceSize: subscribers.length,
-    dryRun: false,
-  };
-};
+}
 
 async function resolveSubscribers(
   tableName: string,

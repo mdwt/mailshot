@@ -16,6 +16,7 @@
     "cdk": "pnpm --filter @mailshot/cdk cdk",
     "deploy": "pnpm --filter @mailshot/cdk deploy",
     "synth": "pnpm --filter @mailshot/cdk synth",
+    "studio": "pnpm --filter @mailshot/studio dev",
     "diagram": "tsx tools/visualize-sequence.ts",
     "changeset": "changeset",
     "version-packages": "changeset version",

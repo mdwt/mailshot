@@ -7,7 +7,7 @@ const mockGetExecution = vi.fn();
 const mockPutExecution = vi.fn();
 const mockDeleteExecution = vi.fn();
 const mockWriteSendLog = vi.fn();
-const mockRenderTemplate = vi.fn();
+const mockRenderTemplateBundle = vi.fn();
 const mockSendEmail = vi.fn();
 const mockGenerateToken = vi.fn();
 const mockLoadDisplayNames = vi.fn();
@@ -28,6 +28,12 @@ vi.mock("@aws-sdk/client-sfn", () => ({
 
 vi.mock("../../lib/config.js", () => ({
   resolveConfig: () => mockResolveConfig(),
+  requireUnsubscribeSecret: (cfg: { unsubscribeSecret?: string }) => {
+    if (!cfg.unsubscribeSecret) {
+      throw new Error("Missing required environment variable: UNSUBSCRIBE_SECRET");
+    }
+    return cfg.unsubscribeSecret;
+  },
 }));
 
 vi.mock("../../lib/dynamo-client.js", () => ({
@@ -57,7 +63,7 @@ vi.mock("../../lib/dynamo-client.js", () => ({
 }));
 
 vi.mock("../../lib/template-renderer.js", () => ({
-  renderTemplate: (...args: unknown[]) => mockRenderTemplate(...args),
+  renderTemplateBundle: (...args: unknown[]) => mockRenderTemplateBundle(...args),
   renderString: (template: string) => Promise.resolve(template),
 }));
 
@@ -99,7 +105,10 @@ beforeEach(() => {
   mockPutExecution.mockReset().mockResolvedValue(undefined);
   mockDeleteExecution.mockReset().mockResolvedValue(undefined);
   mockWriteSendLog.mockReset().mockResolvedValue(undefined);
-  mockRenderTemplate.mockReset().mockResolvedValue("<h1>Hello</h1>");
+  mockRenderTemplateBundle.mockReset().mockResolvedValue({
+    html: "<h1>Hello</h1>",
+    text: "Hello",
+  });
   mockSendEmail.mockReset().mockResolvedValue("msg-123");
   mockGenerateToken.mockReset().mockReturnValue("token-abc");
   mockLoadDisplayNames.mockReset().mockResolvedValue({});
@@ -234,8 +243,13 @@ describe("send-email handler", () => {
       const result = await handler(sendEvent);
 
       expect(result).toEqual({ sent: true, messageId: "msg-123" });
-      expect(mockRenderTemplate).toHaveBeenCalled();
-      expect(mockSendEmail).toHaveBeenCalled();
+      expect(mockRenderTemplateBundle).toHaveBeenCalled();
+      expect(mockSendEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          htmlBody: "<h1>Hello</h1>",
+          textBody: "Hello",
+        }),
+      );
       expect(mockWriteSendLog).toHaveBeenCalled();
     });
 
@@ -275,23 +289,58 @@ describe("send-email handler", () => {
       expect(result).toEqual({ sent: true, messageId: "msg-123" });
     });
 
-    it("formats from address with display name", async () => {
+    it("formats and RFC 5322-quotes from address with display name", async () => {
       mockGetSubscriberProfile.mockResolvedValueOnce(null);
 
       await handler(sendEvent);
 
       const sendCall = mockSendEmail.mock.calls[0][0];
-      expect(sendCall.from).toBe("Example <noreply@example.com>");
+      expect(sendCall.from).toBe('"Example" <noreply@example.com>');
     });
 
-    it("generates unsubscribe URL with token", async () => {
+    it("sanitizes CRLF and escapes quotes/backslashes in fromName", async () => {
+      mockGetSubscriberProfile.mockResolvedValueOnce(null);
+
+      await handler({
+        ...sendEvent,
+        sender: {
+          fromEmail: "noreply@example.com",
+          fromName: 'Acme "Pro" \\ Team\r\nBcc: evil@example.com',
+        },
+      });
+
+      const sendCall = mockSendEmail.mock.calls[0][0];
+      expect(sendCall.from).toBe(
+        '"Acme \\"Pro\\" \\\\ TeamBcc: evil@example.com" <noreply@example.com>',
+      );
+      expect(sendCall.from).not.toMatch(/[\r\n]/);
+    });
+
+    it("generates unsubscribe URL with token carrying sequenceId and templateKey", async () => {
+      mockGetSubscriberProfile.mockResolvedValueOnce(null);
+
+      await handler({ ...sendEvent, sequenceId: "onboarding" });
+
+      expect(mockGenerateToken).toHaveBeenCalledWith(
+        "user@example.com",
+        "test-secret",
+        "onboarding",
+        "onboarding/welcome",
+      );
+      const sendCall = mockSendEmail.mock.calls[0][0];
+      expect(sendCall.unsubscribeUrl).toBe("https://unsub.example.com?token=token-abc");
+    });
+
+    it("omits List-Unsubscribe headers when UNSUBSCRIBE_BASE_URL is empty on a marketing send", async () => {
+      mockResolveConfig.mockReturnValueOnce({ ...CONFIG, unsubscribeBaseUrl: "" });
       mockGetSubscriberProfile.mockResolvedValueOnce(null);
 
       await handler(sendEvent);
 
-      expect(mockGenerateToken).toHaveBeenCalledWith("user@example.com", "test-secret");
       const sendCall = mockSendEmail.mock.calls[0][0];
-      expect(sendCall.unsubscribeUrl).toBe("https://unsub.example.com?token=token-abc");
+      expect(sendCall.unsubscribeUrl).toBe("");
+      expect(sendCall.listUnsubscribe).toBe(false);
+      expect(mockGenerateToken).not.toHaveBeenCalled();
     });
 
     it("passes listUnsubscribe to sendEmail when sender disables it", async () => {
@@ -466,37 +515,116 @@ describe("send-email handler", () => {
     });
   });
 
-  describe("SQS record unwrapping", () => {
-    it("processes SQS records containing fire_and_forget payloads", async () => {
+  describe("SQS record unwrapping and ReportBatchItemFailures", () => {
+    it("processes SQS broadcast records without overwriting an existing subscriber profile", async () => {
       mockGetSubscriberProfile.mockResolvedValue({
         unsubscribed: false,
         suppressed: false,
         email: "user@example.com",
         firstName: "Jane",
+        plan: "enterprise",
       });
 
       const sqsEvent = {
         Records: [
           {
+            messageId: "sqs-msg-1",
             body: JSON.stringify({
               action: "fire_and_forget",
               templateKey: "broadcasts/update",
               subject: "What's new",
               sender: TEST_SENDER,
               sequenceId: "broadcast-april",
-              subscriber: { email: "user@example.com", firstName: "Jane" },
+              subscriber: {
+                email: "user@example.com",
+                firstName: "Jane",
+                attributes: { plan: "free" },
+              },
             }),
           },
         ],
       } as unknown as Parameters<typeof handler>[0];
 
-      await handler(sqsEvent);
+      const result = await handler(sqsEvent);
 
+      expect(result).toEqual({ batchItemFailures: [] });
+      expect(mockUpsertSubscriberProfile).not.toHaveBeenCalled();
+      expect(mockSendEmail).toHaveBeenCalled();
+    });
+
+    it("upserts subscriber on SQS broadcast only when subscriber does not exist yet", async () => {
+      mockGetSubscriberProfile.mockResolvedValueOnce(null);
+
+      const sqsEvent = {
+        Records: [
+          {
+            messageId: "sqs-msg-new",
+            body: JSON.stringify({
+              action: "fire_and_forget",
+              templateKey: "broadcasts/update",
+              subject: "What's new",
+              sender: TEST_SENDER,
+              sequenceId: "broadcast-april",
+              subscriber: { email: "NewUser@Example.com", firstName: "Alex" },
+            }),
+          },
+        ],
+      } as unknown as Parameters<typeof handler>[0];
+
+      const result = await handler(sqsEvent);
+
+      expect(result).toEqual({ batchItemFailures: [] });
       expect(mockUpsertSubscriberProfile).toHaveBeenCalledWith("TestTable", {
-        email: "user@example.com",
-        firstName: "Jane",
+        email: "newuser@example.com",
+        firstName: "Alex",
       });
       expect(mockSendEmail).toHaveBeenCalled();
+    });
+
+    it("returns failed messageIds in batchItemFailures without aborting healthy records", async () => {
+      mockGetSubscriberProfile.mockResolvedValue({
+        unsubscribed: false,
+        suppressed: false,
+        email: "ok@example.com",
+        firstName: "Ok",
+      });
+      mockSendEmail
+        .mockRejectedValueOnce(new Error("SES throttling"))
+        .mockResolvedValueOnce("msg-ok");
+
+      const sqsEvent = {
+        Records: [
+          {
+            messageId: "sqs-fail-1",
+            body: JSON.stringify({
+              action: "fire_and_forget",
+              templateKey: "broadcasts/update",
+              subject: "What's new",
+              sender: TEST_SENDER,
+              sequenceId: "broadcast-april",
+              subscriber: { email: "fail@example.com", firstName: "Fail" },
+            }),
+          },
+          {
+            messageId: "sqs-ok-2",
+            body: JSON.stringify({
+              action: "fire_and_forget",
+              templateKey: "broadcasts/update",
+              subject: "What's new",
+              sender: TEST_SENDER,
+              sequenceId: "broadcast-april",
+              subscriber: { email: "ok@example.com", firstName: "Ok" },
+            }),
+          },
+        ],
+      } as unknown as Parameters<typeof handler>[0];
+
+      const result = await handler(sqsEvent);
+
+      expect(result).toEqual({
+        batchItemFailures: [{ itemIdentifier: "sqs-fail-1" }],
+      });
+      expect(mockSendEmail).toHaveBeenCalledTimes(2);
     });
 
     it("uses custom sequenceId from fire_and_forget payload", async () => {
@@ -510,6 +638,7 @@ describe("send-email handler", () => {
       const sqsEvent = {
         Records: [
           {
+            messageId: "sqs-msg-custom",
             body: JSON.stringify({
               action: "fire_and_forget",
               templateKey: "broadcasts/update",

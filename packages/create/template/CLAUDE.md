@@ -29,6 +29,7 @@ Skills are shipped via the `@mailshot/skills` package and refresh automatically 
 
 ```bash
 pnpm build                    # Build all sequences (compiles TS + renders templates to build/)
+pnpm studio                   # Launch Mailshot Studio dashboard & AI email designer locally
 pnpm typecheck                # Typecheck all packages
 pnpm synth                    # Synthesize CloudFormation (loads .env automatically)
 pnpm run cdk:deploy           # CDK deploy to AWS (loads .env automatically)
@@ -41,6 +42,12 @@ pnpm --filter <sequenceId> build      # Build one sequence
 pnpm --filter <sequenceId> dev        # React Email dev server (if using React Email)
 pnpm --filter <sequenceId> typecheck  # Typecheck one sequence
 ```
+
+## Mailshot Studio & packages
+
+- **`pnpm studio`** (`@mailshot/studio`) — launches the Next.js dashboard and AI email designer locally against your `.env` stack and AWS credentials. Can also be deployed to Vercel (or any Next.js host) for cloud access by setting the `.env` variables and AI provider credentials in the hosting environment.
+- **`@mailshot/email-components`** — shared React Email + `@json-render/react-email` component catalog, themes, and presets used by Mailshot Studio and available to sequence templates.
+- **`@mailshot/sdk`** — official SDK with three entry points: `@mailshot/sdk` (lightweight `Mailshot` runtime client for `emit`, `subscribe`, `tags`, `broadcast`), `@mailshot/sdk/plugin` (`definePlugin` webhook helper), and `@mailshot/sdk/admin` (`MailshotAdmin` control-plane client).
 
 ## Project structure
 
