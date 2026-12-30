@@ -25,7 +25,7 @@
   },
   "scripts": {
     "dev": "next dev --port 3333",
-    "build": "next build",
+    "build": "next build --webpack && node -e \"const fs=require('fs'),p=require('path');for(const d of['.next/cache','.next/trace','.next/trace-build'])fs.rmSync(d,{recursive:true,force:true});(function walk(dir){if(!fs.existsSync(dir))return;for(const e of fs.readdirSync(dir,{withFileTypes:true})){const fp=p.join(dir,e.name);if(e.isDirectory())walk(fp);else if(e.name.endsWith('.map'))fs.unlinkSync(fp);}})('.next');\"",
     "start": "next start --port 3333",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src"

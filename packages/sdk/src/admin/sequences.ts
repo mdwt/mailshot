@@ -254,7 +254,7 @@ export class SequencesService {
     const s3Sequences = new Map<string, string[]>();
     for (const prefix of s3Result.CommonPrefixes ?? []) {
       const sequenceId = prefix.Prefix?.replace(/\/$/, "");
-      if (sequenceId && sequenceId !== "broadcasts") {
+      if (sequenceId && sequenceId !== "broadcasts" && !sequenceId.startsWith("_")) {
         s3Sequences.set(sequenceId, []);
       }
     }
@@ -278,12 +278,16 @@ export class SequencesService {
     const smMap = new Map<string, string>();
     const stackPrefix = `${this.config.stackName}-`;
     for (const sm of smResult.stateMachines ?? []) {
-      if (sm.name?.endsWith("Sequence")) {
-        const stripped = sm.name.startsWith(stackPrefix)
-          ? sm.name.slice(stackPrefix.length)
-          : sm.name;
-        const pascal = stripped.replace(/Sequence$/, "");
+      if (!sm.name?.endsWith("Sequence")) continue;
+      if (sm.name.startsWith(stackPrefix)) {
+        const pascal = sm.name.slice(stackPrefix.length).replace(/Sequence$/, "");
         smMap.set(unpascalCase(pascal), sm.stateMachineArn!);
+      } else if (!sm.name.includes("-")) {
+        // Legacy pre-prefix state machine: only claim it if our stack's S3 bucket owns its templates
+        const legacyId = unpascalCase(sm.name.replace(/Sequence$/, ""));
+        if (s3Sequences.has(legacyId)) {
+          smMap.set(legacyId, sm.stateMachineArn!);
+        }
       }
     }
 

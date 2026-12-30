@@ -654,7 +654,7 @@ export function AnalyticsClient() {
           : "—",
       detail:
         analytics.configured && stats
-          ? `${formatNumber(stats.counts.bounce, true)} bounces`
+          ? `${formatNumber(stats.counts.bounce, true)} ${stats.counts.bounce === 1 ? "bounce" : "bounces"}`
           : undefined,
       tone:
         !analytics.configured || !stats
@@ -673,7 +673,7 @@ export function AnalyticsClient() {
           : "—",
       detail:
         analytics.configured && stats
-          ? `${formatNumber(stats.counts.complaint, true)} complaints`
+          ? `${formatNumber(stats.counts.complaint, true)} ${stats.counts.complaint === 1 ? "report" : "reports"}`
           : undefined,
       tone:
         !analytics.configured || !stats
@@ -692,7 +692,7 @@ export function AnalyticsClient() {
           : "—",
       detail:
         analytics.configured && stats
-          ? `${formatNumber(unsubscribesCount, true)} unsubscribes`
+          ? `${formatNumber(unsubscribesCount, true)} ${unsubscribesCount === 1 ? "unsub" : "unsubs"}`
           : undefined,
       tone:
         !analytics.configured || !stats

@@ -186,11 +186,12 @@ export class EngagementService {
       }
 
       const key = evt.templateKey || "unknown";
+      const isRealEmailSubject = evt.eventType !== "unsubscribe" && Boolean(evt.subject);
       let entry = byTemplate.get(key);
       if (!entry) {
         entry = {
           sequenceId: evt.sequenceId || undefined,
-          subject: evt.subject,
+          subject: isRealEmailSubject ? evt.subject : undefined,
           deliveries: 0,
           opens: 0,
           clicks: 0,
@@ -200,7 +201,7 @@ export class EngagementService {
         };
         byTemplate.set(key, entry);
       }
-      if (!entry.subject && evt.subject) entry.subject = evt.subject;
+      if (!entry.subject && isRealEmailSubject) entry.subject = evt.subject;
       if (!entry.sequenceId && evt.sequenceId) entry.sequenceId = evt.sequenceId;
       if (evt.eventType === "delivery") entry.deliveries++;
       else if (evt.eventType === "open") entry.opens++;
