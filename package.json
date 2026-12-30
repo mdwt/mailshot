@@ -20,6 +20,7 @@
     "diagram": "tsx tools/visualize-sequence.ts",
     "changeset": "changeset",
     "version-packages": "changeset version",
+    "ci:publish": "pnpm -r build && changeset publish",
     "release": "changeset version && pnpm -r build && changeset publish",
     "prepare": "husky"
   },
