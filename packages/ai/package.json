@@ -1,6 +1,6 @@
 {
   "name": "@mailshot/ai",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Ports & Adapters GenAI layer for Mailshot supporting Anthropic, AWS Bedrock, OpenAI, Google Gemini, and OpenAI-compatible providers",
   "license": "MIT",
   "type": "module",

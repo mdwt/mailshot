@@ -1,6 +1,6 @@
 {
   "name": "@mailshot/studio",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Mailshot Studio — visual email builder, workflow canvas, broadcast console, and AWS operations UI",
   "license": "MIT",
   "publishConfig": {
