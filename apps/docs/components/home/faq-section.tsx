@@ -75,15 +75,15 @@ export function FaqSection() {
                         aria-expanded={isOpen}
                         aria-controls={`faq-panel-${item.id}`}
                         onClick={() => toggleItem(item.id)}
-                        className="group flex w-full cursor-pointer items-start justify-between gap-6 py-1 text-left text-base/7 font-medium text-zinc-900 hover:text-blue-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                        className="group flex w-full cursor-pointer items-start justify-between gap-6 py-1 text-left text-base/7 font-medium text-zinc-900 hover:text-zinc-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                       >
                         <span>{item.question}</span>
                         <ChevronDown
                           aria-hidden="true"
                           className={
                             isOpen
-                              ? "mt-1.5 size-4 shrink-0 rotate-180 stroke-zinc-500 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:stroke-blue-600"
-                              : "mt-1.5 size-4 shrink-0 stroke-zinc-500 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:stroke-blue-600"
+                              ? "mt-1.5 size-4 shrink-0 rotate-180 stroke-zinc-500 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:stroke-zinc-900"
+                              : "mt-1.5 size-4 shrink-0 stroke-zinc-500 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:stroke-zinc-900"
                           }
                         />
                       </button>

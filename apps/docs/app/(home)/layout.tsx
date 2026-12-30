@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { HomeLayout } from "fumadocs-ui/layouts/home";
-import { baseOptions } from "../layout.config";
+import { SiteHeader } from "@/components/home/site-header";
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
-    <HomeLayout {...baseOptions} className="bg-white text-[#18181b]">
+    <div className="min-h-dvh bg-white text-zinc-900">
+      <SiteHeader />
       {children}
-    </HomeLayout>
+    </div>
   );
 }

@@ -55,23 +55,25 @@ export function InstallCommand({
       aria-label={copied ? `Copied ${command}` : `Copy command: ${command}`}
       className={
         isPrimary
-          ? "group inline-flex h-11 cursor-pointer items-center gap-3 rounded-xl bg-zinc-900 py-2.5 pr-3.5 pl-4 text-sm font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12),0_4px_12px_rgba(15,23,42,0.12)] ring-1 ring-zinc-900 hover:bg-zinc-800 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out"
-          : "group inline-flex h-11 cursor-pointer items-center gap-3 rounded-xl bg-white py-2.5 pr-3.5 pl-4 text-sm font-medium text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/8 hover:bg-zinc-50 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out"
+          ? "group inline-flex h-11 w-full max-w-full min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl bg-zinc-900 py-2.5 pr-3 pl-3.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12),0_4px_12px_rgba(15,23,42,0.1)] ring-1 ring-zinc-900 hover:bg-zinc-800 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 transition-transform duration-150 ease-out sm:w-auto sm:justify-start sm:gap-3 sm:pr-3.5 sm:pl-4"
+          : "group inline-flex h-11 w-full max-w-full min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl bg-white py-2.5 pr-3 pl-3.5 text-sm font-medium text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-zinc-950/10 hover:bg-zinc-50 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 transition-transform duration-150 ease-out sm:w-auto sm:justify-start sm:gap-3 sm:pr-3.5 sm:pl-4"
       }
     >
-      <Terminal
-        aria-hidden="true"
-        className={
-          isPrimary ? "size-4 shrink-0 stroke-zinc-400" : "size-4 shrink-0 stroke-zinc-500"
-        }
-      />
-      <code className="font-mono whitespace-nowrap">{command}</code>
+      <span className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-none">
+        <Terminal
+          aria-hidden="true"
+          className={
+            isPrimary ? "size-4 shrink-0 stroke-zinc-400" : "size-4 shrink-0 stroke-zinc-500"
+          }
+        />
+        <code className="min-w-0 truncate font-mono text-[13px] sm:text-sm">{command}</code>
+      </span>
       <span
         aria-live="polite"
         className={
           isPrimary
-            ? "inline-flex min-w-16 items-center justify-end gap-1.5 border-l border-white/15 pl-3"
-            : "inline-flex min-w-16 items-center justify-end gap-1.5 border-l border-black/8 pl-3"
+            ? "inline-flex shrink-0 items-center justify-end gap-1.5 border-l border-white/15 pl-2.5 sm:min-w-16 sm:pl-3"
+            : "inline-flex shrink-0 items-center justify-end gap-1.5 border-l border-zinc-950/10 pl-2.5 sm:min-w-16 sm:pl-3"
         }
       >
         {copied ? (
@@ -84,7 +86,15 @@ export function InstallCommand({
                   : "size-4 shrink-0 stroke-emerald-600"
               }
             />
-            <span className={isPrimary ? "text-emerald-300" : "text-emerald-700"}>Copied</span>
+            <span
+              className={
+                isPrimary
+                  ? "sr-only text-emerald-300 sm:not-sr-only"
+                  : "sr-only text-emerald-700 sm:not-sr-only"
+              }
+            >
+              Copied
+            </span>
           </>
         ) : (
           <>
@@ -99,8 +109,8 @@ export function InstallCommand({
             <span
               className={
                 isPrimary
-                  ? "text-zinc-300 group-hover:text-white"
-                  : "text-zinc-500 group-hover:text-zinc-900"
+                  ? "sr-only text-zinc-300 group-hover:text-white sm:not-sr-only"
+                  : "sr-only text-zinc-500 group-hover:text-zinc-900 sm:not-sr-only"
               }
             >
               Copy

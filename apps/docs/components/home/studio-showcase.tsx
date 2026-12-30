@@ -110,8 +110,8 @@ export function StudioShowcase() {
                 onKeyDown={(event) => handleKeyDown(event, index)}
                 className={
                   isActive
-                    ? "shrink-0 cursor-pointer rounded-full bg-zinc-900 px-4 py-2 text-sm font-medium whitespace-nowrap text-white active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out"
-                    : "shrink-0 cursor-pointer rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium whitespace-nowrap text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out"
+                    ? "shrink-0 cursor-pointer rounded-full bg-zinc-900 px-4 py-2 text-sm font-medium whitespace-nowrap text-white active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 transition-transform duration-150 ease-out"
+                    : "shrink-0 cursor-pointer rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium whitespace-nowrap text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 transition-transform duration-150 ease-out"
                 }
               >
                 {tab.label}
@@ -126,8 +126,8 @@ export function StudioShowcase() {
           aria-labelledby={`studio-tab-${activeTab.id}`}
           className="mt-6"
         >
-          <div className="[--padding:--spacing(1.5)] [--radius:var(--radius-2xl)] sm:[--padding:--spacing(2)] sm:[--radius:var(--radius-3xl)] rounded-(--radius) bg-white p-(--padding) shadow-[0_18px_50px_-20px_rgba(15,23,42,0.12),0_2px_8px_rgba(0,0,0,0.04)] ring-1 ring-black/8">
-            <div className="relative aspect-16/10 w-full overflow-hidden rounded-[calc(var(--radius)-var(--padding))] bg-zinc-50 outline-1 -outline-offset-1 outline-black/6">
+          <div className="[--padding:--spacing(1.5)] [--radius:var(--radius-2xl)] sm:[--padding:--spacing(2)] sm:[--radius:var(--radius-3xl)] rounded-(--radius) bg-white p-(--padding) shadow-[0_18px_50px_-20px_rgba(15,23,42,0.12),0_2px_8px_rgba(0,0,0,0.04)] ring-1 ring-zinc-950/8">
+            <div className="relative aspect-16/10 w-full overflow-hidden rounded-[calc(var(--radius)-var(--padding))] bg-zinc-50 outline-1 -outline-offset-1 outline-zinc-950/6">
               {STUDIO_TABS.map((tab) => {
                 const isCurrent = tab.id === activeTab.id;
                 return (

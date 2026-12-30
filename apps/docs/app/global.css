@@ -6,19 +6,15 @@
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Mailshot crisp light & blue design system */
-  --color-ms-blue: #2563eb;
-  --color-ms-blue-oklch: oklch(0.54 0.17 258);
-  --color-ms-blue-hover: #1d4ed8;
-  --color-ms-blue-tint: #eff6ff;
+  /* Mailshot neutral high-contrast light design system */
   --color-ms-ink: #18181b;
   --color-ms-ink-muted: #52525b;
   --color-ms-ink-subtle: #71717a;
   --color-ms-surface: #ffffff;
-  --color-ms-surface-soft: #f8f9fb;
-  --color-ms-surface-muted: #f4f4f6;
-  --color-ms-border: rgba(0, 0, 0, 0.07);
-  --color-ms-border-strong: rgba(0, 0, 0, 0.12);
+  --color-ms-surface-soft: #fafafa;
+  --color-ms-surface-muted: #f4f4f5;
+  --color-ms-border: rgba(0, 0, 0, 0.08);
+  --color-ms-border-strong: rgba(0, 0, 0, 0.14);
 
   /* Fumadocs UI light-mode token overrides */
   --color-fd-background: #ffffff;
@@ -27,16 +23,16 @@
   --color-fd-card-foreground: #18181b;
   --color-fd-popover: #ffffff;
   --color-fd-popover-foreground: #18181b;
-  --color-fd-muted: #f4f4f6;
+  --color-fd-muted: #f4f4f5;
   --color-fd-muted-foreground: #52525b;
-  --color-fd-secondary: #f8f9fb;
+  --color-fd-secondary: #fafafa;
   --color-fd-secondary-foreground: #18181b;
-  --color-fd-accent: #eff6ff;
-  --color-fd-accent-foreground: #1d4ed8;
+  --color-fd-accent: #f4f4f5;
+  --color-fd-accent-foreground: #18181b;
   --color-fd-border: rgba(0, 0, 0, 0.08);
-  --color-fd-primary: #2563eb;
+  --color-fd-primary: #18181b;
   --color-fd-primary-foreground: #ffffff;
-  --color-fd-ring: #2563eb;
+  --color-fd-ring: #18181b;
   --color-fd-overlay: rgba(24, 24, 27, 0.24);
 
   /* Emil Kowalski smooth motion tokens */
@@ -54,16 +50,16 @@
   --color-fd-card-foreground: #18181b;
   --color-fd-popover: #ffffff;
   --color-fd-popover-foreground: #18181b;
-  --color-fd-muted: #f4f4f6;
+  --color-fd-muted: #f4f4f5;
   --color-fd-muted-foreground: #52525b;
-  --color-fd-secondary: #f8f9fb;
+  --color-fd-secondary: #fafafa;
   --color-fd-secondary-foreground: #18181b;
-  --color-fd-accent: #eff6ff;
-  --color-fd-accent-foreground: #1d4ed8;
+  --color-fd-accent: #f4f4f5;
+  --color-fd-accent-foreground: #18181b;
   --color-fd-border: rgba(0, 0, 0, 0.08);
-  --color-fd-primary: #2563eb;
+  --color-fd-primary: #18181b;
   --color-fd-primary-foreground: #ffffff;
-  --color-fd-ring: #2563eb;
+  --color-fd-ring: #18181b;
   --color-fd-overlay: rgba(24, 24, 27, 0.24);
 }
 
@@ -78,29 +74,27 @@ body {
 }
 
 ::selection {
-  background-color: #eff6ff;
-  color: #1d4ed8;
+  background-color: #18181b;
+  color: #ffffff;
 }
 
-/* Keep Fumadocs home header & docs sidebar airy and light */
+/* Keep Fumadocs docs header & sidebar clean and neutral */
 #nd-nav {
-  background-color: rgba(255, 255, 255, 0.88);
+  background-color: rgba(255, 255, 255, 0.9);
   border-bottom-color: rgba(0, 0, 0, 0.07);
   backdrop-filter: blur(12px);
 }
 
-/* Keep documentation prose headings crisp charcoal ink rather than bright link blue */
 .prose :where(h1, h2, h3, h4),
 .prose :where(h1, h2, h3, h4) a {
   color: #18181b;
 }
 
 #nd-sidebar {
-  background-color: #f8f9fb;
+  background-color: #fafafa;
   border-inline-end-color: rgba(0, 0, 0, 0.07);
 }
 
-/* Crisp rounded code blocks and cards inside docs */
 .prose pre,
 .prose figure {
   border-radius: 0.75rem;
@@ -108,8 +102,8 @@ body {
 }
 
 .prose a {
-  color: #2563eb;
-  text-decoration-color: rgba(37, 99, 235, 0.3);
+  color: #18181b;
+  text-decoration-color: rgba(24, 24, 27, 0.3);
   text-underline-offset: 3px;
   transition:
     color var(--dur-short) var(--ease-out),
@@ -117,6 +111,6 @@ body {
 }
 
 .prose a:hover {
-  color: #1d4ed8;
-  text-decoration-color: #1d4ed8;
+  color: #18181b;
+  text-decoration-color: #18181b;
 }
