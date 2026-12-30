@@ -1,34 +1,39 @@
-import { Fragment } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowRight, Cpu, Database, GitBranch, Mail, Radio, Server } from "lucide-react";
+import { ArrowRight, Cpu, Database, GitBranch, Mail, Radio, Server } from "lucide-react";
 
 const PIPELINE_NODES = [
   {
+    step: "01",
     name: "Your App",
     role: "Emits typed events via SDK or webhook.",
     icon: Server,
   },
   {
+    step: "02",
     name: "EventBridge and Scheduler",
     role: "Routes triggers and scheduled broadcasts.",
     icon: Radio,
   },
   {
+    step: "03",
     name: "Step Functions and SQS",
     role: "Runs waits, branches, and batch queues.",
     icon: GitBranch,
   },
   {
+    step: "04",
     name: "Lambda Handlers",
     role: "Renders Liquid templates and enforces suppression.",
     icon: Cpu,
   },
   {
+    step: "05",
     name: "Amazon SES",
     role: "Sends mail and streams bounce and click events.",
     icon: Mail,
   },
   {
+    step: "06",
     name: "DynamoDB and S3",
     role: "Stores subscribers, history, and HTML templates.",
     icon: Database,
@@ -80,56 +85,35 @@ export function ArchitectureFlow() {
           </div>
           <Link
             href="/docs/architecture"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg py-1 text-sm font-medium text-blue-600 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg py-1 text-sm font-medium text-zinc-900 hover:text-zinc-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
             Architecture docs
             <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
           </Link>
         </div>
 
-        <div className="mt-10 rounded-3xl bg-[#f6f7f9] p-4 ring-1 ring-black/6 sm:p-6 lg:p-8">
-          <ol
-            role="list"
-            className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_auto_1fr_auto_1fr] lg:items-stretch lg:gap-4"
-          >
-            {PIPELINE_NODES.map((node, index) => {
-              const Icon = node.icon;
-              const isRowEndDesktop = index === 2 || index === 5;
-              const isLast = index === PIPELINE_NODES.length - 1;
-
-              return (
-                <Fragment key={node.name}>
-                  <li className="flex flex-col justify-between rounded-2xl bg-white p-5 ring-1 ring-black/6">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 ring-1 ring-inset ring-blue-600/12">
-                      <Icon aria-hidden="true" className="size-4 shrink-0 stroke-blue-600" />
-                    </div>
-                    <div className="mt-4">
-                      <h3 className="text-base font-semibold text-zinc-900">{node.name}</h3>
-                      <p className="mt-1 text-base/6 text-pretty text-zinc-600 sm:text-sm/6">
-                        {node.role}
-                      </p>
-                    </div>
-                  </li>
-
-                  {!isRowEndDesktop && (
-                    <li aria-hidden="true" className="hidden items-center justify-center lg:flex">
-                      <ArrowRight className="size-4 shrink-0 stroke-zinc-400" />
-                    </li>
-                  )}
-
-                  {!isLast && (
-                    <li
-                      aria-hidden="true"
-                      className="flex items-center justify-center py-0.5 lg:hidden"
-                    >
-                      <ArrowDown className="size-4 shrink-0 stroke-zinc-400" />
-                    </li>
-                  )}
-                </Fragment>
-              );
-            })}
-          </ol>
-        </div>
+        <dl className="mt-10 grid grid-cols-1 border-y border-zinc-950/8 sm:grid-cols-2 lg:grid-cols-3">
+          {PIPELINE_NODES.map((node) => {
+            const Icon = node.icon;
+            return (
+              <div
+                key={node.name}
+                className="border-t border-zinc-950/8 py-6 first:border-t-0 sm:px-6 sm:nth-2:border-t-0 sm:odd:pl-0 sm:even:border-l sm:even:border-zinc-950/8 sm:even:pr-0 lg:px-8 lg:nth-2:border-t-0 lg:nth-3:border-t-0 lg:odd:pl-8 lg:even:border-l-0 lg:even:pr-8 lg:[&:not(:nth-child(3n+1))]:border-l lg:[&:not(:nth-child(3n+1))]:border-zinc-950/8 lg:[&:nth-child(3n+1)]:pl-0 lg:[&:nth-child(3n)]:pr-0"
+              >
+                <div className="flex items-center justify-between gap-4">
+                  <Icon aria-hidden="true" className="size-4 shrink-0 stroke-zinc-900" />
+                  <span className="text-sm font-medium tabular-nums text-zinc-400">
+                    {node.step}
+                  </span>
+                </div>
+                <dt className="mt-4 text-base font-semibold text-zinc-900">{node.name}</dt>
+                <dd className="mt-1.5 text-base/7 text-pretty text-zinc-600 sm:text-sm/6">
+                  {node.role}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
 
         <div className="mt-16 sm:mt-20">
           <h3 className="max-w-[36ch] text-xl font-semibold tracking-tight text-balance text-zinc-900 sm:text-2xl">

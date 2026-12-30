@@ -15,39 +15,37 @@ const FOOTER_LINKS = [
 export function SiteFooter() {
   return (
     <>
-      <section className="bg-white py-12 sm:py-16">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-          <div className="rounded-3xl bg-[#f6f7f9] px-6 py-14 text-center ring-1 ring-black/6 sm:px-12 sm:py-20">
-            <h2 className="mx-auto max-w-[24ch] text-3xl font-semibold tracking-tight text-balance text-zinc-900 sm:text-4xl">
-              Start in two minutes.
-            </h2>
-            <p className="mx-auto mt-4 max-w-[48ch] text-base/7 text-pretty text-zinc-600">
-              Scaffold a TypeScript workspace, open Mailshot Studio locally, and deploy your first
-              sequence straight to your AWS account.
-            </p>
+      <section className="border-t border-zinc-950/6 bg-white py-20 sm:py-28">
+        <div className="mx-auto max-w-6xl px-4 text-center sm:px-6 lg:px-8">
+          <h2 className="mx-auto max-w-[24ch] text-3xl font-semibold tracking-tight text-balance text-zinc-900 sm:text-4xl">
+            Start in two minutes.
+          </h2>
+          <p className="mx-auto mt-4 max-w-[48ch] text-base/7 text-pretty text-zinc-600">
+            Scaffold a TypeScript workspace, open Mailshot Studio locally, and deploy your first
+            sequence straight to your AWS account.
+          </p>
 
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <InstallCommand command="npx create-mailshot my-app" variant="primary" />
-              <InstallCommand command="pnpm studio" variant="secondary" />
-            </div>
+          <div className="mx-auto mt-8 flex max-w-md flex-col items-stretch justify-center gap-3 sm:max-w-none sm:flex-row sm:flex-wrap sm:items-center">
+            <InstallCommand command="npx create-mailshot my-app" variant="primary" />
+            <InstallCommand command="pnpm studio" variant="secondary" />
+          </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              <Link
-                href="/docs"
-                className="inline-flex h-11 items-center gap-2 rounded-xl bg-zinc-200/70 py-2.5 pr-3 pl-4 text-sm font-medium text-zinc-900 hover:bg-zinc-200 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out"
-              >
-                Read the docs
-                <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
-              </Link>
-              <a
-                href="https://github.com/mdwt/mailshot"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-11 items-center rounded-xl px-4 py-2.5 text-sm font-medium text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-              >
-                View on GitHub
-              </a>
-            </div>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <Link
+              href="/docs"
+              className="inline-flex h-11 items-center gap-2 rounded-xl bg-zinc-100 py-2.5 pr-3 pl-4 text-sm font-medium text-zinc-900 hover:bg-zinc-200/80 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 transition-transform duration-150 ease-out"
+            >
+              Read the docs
+              <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+            </Link>
+            <a
+              href="https://github.com/mdwt/mailshot"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-11 items-center rounded-xl px-4 py-2.5 text-sm font-medium text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            >
+              View on GitHub
+            </a>
           </div>
         </div>
       </section>
@@ -58,7 +56,7 @@ export function SiteFooter() {
             <Link
               href="#top"
               aria-label="Mailshot home"
-              className="inline-flex items-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              className="inline-flex items-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
             >
               <MailshotLogo size={24} showWordmark={true} />
             </Link>
@@ -74,14 +72,14 @@ export function SiteFooter() {
                       href={link.href}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex py-1 text-sm font-normal text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                      className="inline-flex py-1 text-sm font-normal text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                     >
                       {link.label}
                     </a>
                   ) : (
                     <Link
                       href={link.href}
-                      className="inline-flex py-1 text-sm font-normal text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                      className="inline-flex py-1 text-sm font-normal text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                     >
                       {link.label}
                     </Link>

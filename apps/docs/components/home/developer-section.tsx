@@ -55,14 +55,14 @@ const PACKAGES = [
 const CODE_TABS: readonly CodeTab[] = [
   {
     id: "sequence",
-    label: "Sequence config",
+    label: "Sequence",
     filename: "sequences/welcome/sequence.config.ts",
     content: (
       <>
         <span className="text-zinc-500">
           {'import type { SequenceDefinition } from "@mailshot/shared";\n\n'}
         </span>
-        <span className="text-blue-700">export default</span>
+        <span className="font-medium text-zinc-900">export default</span>
         {" {\n  id: "}
         <span className="text-emerald-700">{'"welcome"'}</span>
         {",\n  sender: {\n    fromEmail: "}
@@ -76,7 +76,7 @@ const CODE_TABS: readonly CodeTab[] = [
         {",\n      firstName: "}
         <span className="text-emerald-700">{'"$.detail.firstName"'}</span>
         {",\n    },\n  },\n  timeoutMinutes: "}
-        <span className="text-blue-700">43200</span>
+        <span className="font-medium text-zinc-900">43200</span>
         {",\n  steps: [\n    {\n      type: "}
         <span className="text-emerald-700">{'"send"'}</span>
         {",\n      templateKey: "}
@@ -86,7 +86,7 @@ const CODE_TABS: readonly CodeTab[] = [
         {",\n    },\n    { type: "}
         <span className="text-emerald-700">{'"wait"'}</span>
         {", days: "}
-        <span className="text-blue-700">2</span>
+        <span className="font-medium text-zinc-900">2</span>
         {" },\n    {\n      type: "}
         <span className="text-emerald-700">{'"choice"'}</span>
         {",\n      field: "}
@@ -108,7 +108,7 @@ const CODE_TABS: readonly CodeTab[] = [
         {", subject: "}
         <span className="text-emerald-700">{'"Quickstart guide"'}</span>
         {",\n          }],\n        },\n      ],\n    },\n  ],\n} "}
-        <span className="text-blue-700">satisfies</span>
+        <span className="font-medium text-zinc-900">satisfies</span>
         {" SequenceDefinition;"}
       </>
     ),
@@ -120,9 +120,9 @@ const CODE_TABS: readonly CodeTab[] = [
     content: (
       <>
         <span className="text-zinc-500">{'import { Mailshot } from "@mailshot/sdk";\n\n'}</span>
-        <span className="text-blue-700">const</span>
+        <span className="font-medium text-zinc-900">const</span>
         {" mailshot = "}
-        <span className="text-blue-700">new</span>
+        <span className="font-medium text-zinc-900">new</span>
         {" Mailshot({\n  eventBusName: "}
         <span className="text-emerald-700">{'"mailshot-events"'}</span>
         {",\n  tagsFnName: "}
@@ -135,7 +135,7 @@ const CODE_TABS: readonly CodeTab[] = [
         <span className="text-zinc-500">
           {"// Enroll subscriber and trigger welcome workflow\n"}
         </span>
-        <span className="text-blue-700">await</span>
+        <span className="font-medium text-zinc-900">await</span>
         {" mailshot.emit("}
         <span className="text-emerald-700">{'"customer.created"'}</span>
         {", {\n  email: "}
@@ -146,7 +146,7 @@ const CODE_TABS: readonly CodeTab[] = [
         <span className="text-emerald-700">{'"pro"'}</span>
         {",\n});\n\n"}
         <span className="text-zinc-500">{"// Tag subscriber for targeted broadcasts\n"}</span>
-        <span className="text-blue-700">await</span>
+        <span className="font-medium text-zinc-900">await</span>
         {" mailshot.tags("}
         <span className="text-emerald-700">{'"alex@acme.dev"'}</span>
         {", "}
@@ -159,7 +159,7 @@ const CODE_TABS: readonly CodeTab[] = [
   },
   {
     id: "mcp",
-    label: "MCP server",
+    label: "MCP",
     filename: "terminal + Claude Code",
     content: (
       <>
@@ -170,17 +170,17 @@ const CODE_TABS: readonly CodeTab[] = [
         <span className="text-zinc-500">
           {"# 25 typed tools exposed directly to your coding agent\n"}
         </span>
-        <span className="text-blue-700">list_sequences</span>
+        <span className="font-medium text-zinc-900">list_sequences</span>
         {"          Inspect deployed Step Functions and active runs\n"}
-        <span className="text-blue-700">preview_template</span>
+        <span className="font-medium text-zinc-900">preview_template</span>
         {"        Render Liquid HTML against a live subscriber\n"}
-        <span className="text-blue-700">get_template_events</span>
+        <span className="font-medium text-zinc-900">get_template_events</span>
         {"     Compare open and click rates on A/B variants\n"}
-        <span className="text-blue-700">send_broadcast</span>
+        <span className="font-medium text-zinc-900">send_broadcast</span>
         {"          Send or dry-run a filtered tag campaign\n"}
-        <span className="text-blue-700">get_delivery_stats</span>
+        <span className="font-medium text-zinc-900">get_delivery_stats</span>
         {"      Check SES bounce and complaint health\n"}
-        <span className="text-blue-700">list_suppressed</span>
+        <span className="font-medium text-zinc-900">list_suppressed</span>
         {"         Audit bounce and complaint suppressions"}
       </>
     ),
@@ -192,7 +192,7 @@ export function DeveloperSection() {
   const activeTab = CODE_TABS.find((tab) => tab.id === activeTabId) ?? CODE_TABS[0];
 
   return (
-    <section id="developers" className="border-t border-zinc-950/6 bg-[#f8f9fb] py-20 sm:py-28">
+    <section id="developers" className="border-t border-zinc-950/6 bg-white py-20 sm:py-28">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <div>
           <h2 className="max-w-[30ch] text-3xl font-semibold tracking-tight text-balance text-zinc-900 sm:text-4xl">
@@ -206,12 +206,12 @@ export function DeveloperSection() {
 
         <div className="mt-10 grid items-start gap-10 lg:grid-cols-12 lg:gap-12">
           <div className="min-w-0 lg:col-span-7">
-            <div className="overflow-hidden rounded-2xl bg-white shadow-[0_12px_36px_-18px_rgba(15,23,42,0.12),0_1px_3px_rgba(0,0,0,0.04)] ring-1 ring-black/8">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-950/8 bg-zinc-50/70 px-4 py-2.5">
+            <div className="overflow-hidden rounded-2xl bg-zinc-50/60 ring-1 ring-zinc-950/8">
+              <div className="flex items-center justify-between gap-3 border-b border-zinc-950/8 bg-white px-3 py-2.5 sm:px-4">
                 <div
                   role="tablist"
                   aria-label="Mailshot code examples"
-                  className="flex items-center gap-1 overflow-x-auto"
+                  className="flex min-w-0 items-center gap-1 overflow-x-auto"
                 >
                   {CODE_TABS.map((tab) => {
                     const isActive = tab.id === activeTab.id;
@@ -226,8 +226,8 @@ export function DeveloperSection() {
                         onClick={() => setActiveTabId(tab.id)}
                         className={
                           isActive
-                            ? "shrink-0 cursor-pointer rounded-lg bg-white px-3 py-1.5 text-sm font-medium whitespace-nowrap text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/6 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                            : "shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap text-zinc-500 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                            ? "shrink-0 cursor-pointer rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium whitespace-nowrap text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                            : "shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap text-zinc-500 hover:bg-zinc-950/4 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                         }
                       >
                         {tab.label}
@@ -235,7 +235,9 @@ export function DeveloperSection() {
                     );
                   })}
                 </div>
-                <p className="text-sm text-zinc-500">{activeTab.filename}</p>
+                <p className="hidden shrink-0 text-sm text-zinc-500 sm:block">
+                  {activeTab.filename}
+                </p>
               </div>
 
               <div
@@ -243,7 +245,7 @@ export function DeveloperSection() {
                 role="tabpanel"
                 aria-labelledby={`code-tab-${activeTab.id}`}
               >
-                <pre className="overflow-x-auto p-5 font-mono text-[0.8125rem]/6 text-zinc-800 sm:p-6">
+                <pre className="overflow-x-auto p-4 font-mono text-[0.8125rem]/6 text-zinc-800 sm:p-6">
                   <code>{activeTab.content}</code>
                 </pre>
               </div>
@@ -252,14 +254,14 @@ export function DeveloperSection() {
             <div className="mt-5 flex flex-wrap items-center gap-5">
               <Link
                 href="/docs/sequences"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-900 hover:text-zinc-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
                 Sequence reference
                 <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
               </Link>
               <Link
                 href="/docs/mcp-server"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
                 MCP tool catalog
                 <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
@@ -273,16 +275,16 @@ export function DeveloperSection() {
               Install the full workspace or adopt individual packages in an existing CDK stack.
             </p>
 
-            <ul role="list" className="mt-6 divide-y divide-zinc-950/8 border-y border-zinc-950/8">
+            <dl className="mt-6 divide-y divide-zinc-950/8 border-y border-zinc-950/8">
               {PACKAGES.map((pkg) => (
-                <li key={pkg.name} className="py-3.5">
-                  <p className="text-sm font-medium text-zinc-900">{pkg.name}</p>
-                  <p className="mt-0.5 text-base/6 text-pretty text-zinc-600 sm:text-sm/6">
+                <div key={pkg.name} className="py-3.5">
+                  <dt className="text-base font-medium text-zinc-900 sm:text-sm">{pkg.name}</dt>
+                  <dd className="mt-0.5 text-base/6 text-pretty text-zinc-600 sm:text-sm/6">
                     {pkg.description}
-                  </p>
-                </li>
+                  </dd>
+                </div>
               ))}
-            </ul>
+            </dl>
           </div>
         </div>
       </div>

@@ -12,15 +12,10 @@ import { SiteFooter } from "@/components/home/site-footer";
 export default function HomePage() {
   return (
     <main id="top" className="isolate bg-white text-zinc-900 antialiased">
-      <section className="relative overflow-x-clip bg-white pt-16 pb-20 sm:pt-24 sm:pb-28">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-144 bg-[radial-gradient(ellipse_75%_45%_at_50%_-5%,rgba(37,99,235,0.07),transparent)]"
-        />
-
-        <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+      <section className="relative overflow-x-clip bg-white pt-10 pb-16 sm:pt-20 sm:pb-28">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <div className="text-center">
-            <h1 className="mx-auto max-w-[20ch] text-4xl font-semibold tracking-[-0.03em] text-balance text-zinc-900 sm:text-5xl lg:text-[3.5rem]/[1.06]">
+            <h1 className="mx-auto max-w-[20ch] text-4xl font-semibold tracking-tight text-balance text-zinc-900 sm:text-5xl lg:text-6xl">
               AI-native email marketing on AWS.
             </h1>
 
@@ -29,31 +24,33 @@ export default function HomePage() {
               Mailshot Studio. Pay only AWS usage with no contact limits.
             </p>
 
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <div className="mx-auto mt-8 flex max-w-md flex-col items-stretch justify-center gap-3 sm:max-w-none sm:flex-row sm:flex-wrap sm:items-center">
               <InstallCommand command="npx create-mailshot my-app" variant="primary" />
 
-              <Link
-                href="/docs"
-                className="inline-flex h-11 items-center gap-2 rounded-xl bg-zinc-100 py-2.5 pr-3 pl-4 text-sm font-medium text-zinc-900 hover:bg-zinc-200/80 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out"
-              >
-                Read the docs
-                <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
-              </Link>
+              <div className="flex items-center justify-center gap-3">
+                <Link
+                  href="/docs"
+                  className="inline-flex h-11 items-center gap-2 rounded-xl bg-zinc-100 py-2.5 pr-3 pl-4 text-sm font-medium text-zinc-900 hover:bg-zinc-200/80 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 transition-transform duration-150 ease-out"
+                >
+                  Read the docs
+                  <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+                </Link>
 
-              <a
-                href="https://github.com/mdwt/mailshot"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-11 items-center rounded-xl px-4 py-2.5 text-sm font-medium text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-              >
-                GitHub
-              </a>
+                <a
+                  href="https://github.com/mdwt/mailshot"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-11 items-center rounded-xl px-4 py-2.5 text-sm font-medium text-zinc-600 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                >
+                  GitHub
+                </a>
+              </div>
             </div>
           </div>
 
-          <div className="mt-14 sm:mt-16">
-            <div className="[--padding:--spacing(1.5)] [--radius:var(--radius-2xl)] sm:[--padding:--spacing(2)] sm:[--radius:var(--radius-3xl)] rounded-(--radius) bg-white p-(--padding) shadow-[0_24px_60px_-20px_rgba(15,23,42,0.14),0_2px_8px_rgba(0,0,0,0.04)] ring-1 ring-black/8">
-              <div className="overflow-hidden rounded-[calc(var(--radius)-var(--padding))] bg-zinc-50 outline-1 -outline-offset-1 outline-black/6">
+          <div className="mt-12 sm:mt-16">
+            <div className="[--padding:--spacing(1.5)] [--radius:var(--radius-2xl)] sm:[--padding:--spacing(2)] sm:[--radius:var(--radius-3xl)] rounded-(--radius) bg-white p-(--padding) shadow-[0_24px_60px_-20px_rgba(15,23,42,0.12),0_2px_8px_rgba(0,0,0,0.04)] ring-1 ring-zinc-950/8">
+              <div className="overflow-hidden rounded-[calc(var(--radius)-var(--padding))] bg-zinc-50 outline-1 -outline-offset-1 outline-zinc-950/6">
                 <Image
                   src="/screenshots/studio-email.png"
                   alt="Mailshot AI Email Design Studio showing conversational email authoring and live responsive preview"
