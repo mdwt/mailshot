@@ -53,4 +53,36 @@ describe("@mailshot/ai Ports & Adapters", () => {
     expect(cfg.awsRegion).toBe("eu-west-1");
     expect(cfg.model).toContain("claude");
   });
+
+  it("auto-detects providers in anthropic -> openai -> google -> openai-compatible -> bedrock order", () => {
+    const keys = [
+      "AI_PROVIDER",
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+      "GOOGLE_GENERATIVE_AI_API_KEY",
+      "AI_BASE_URL",
+    ] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    try {
+      for (const k of keys) delete process.env[k];
+      expect(resolveAiConfigFromEnv().provider).toBe("bedrock");
+
+      process.env.AI_BASE_URL = "http://localhost:11434/v1";
+      expect(resolveAiConfigFromEnv().provider).toBe("openai-compatible");
+
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY = "g-key";
+      expect(resolveAiConfigFromEnv().provider).toBe("google");
+
+      process.env.OPENAI_API_KEY = "o-key";
+      expect(resolveAiConfigFromEnv().provider).toBe("openai");
+
+      process.env.ANTHROPIC_API_KEY = "a-key";
+      expect(resolveAiConfigFromEnv().provider).toBe("anthropic");
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
 });

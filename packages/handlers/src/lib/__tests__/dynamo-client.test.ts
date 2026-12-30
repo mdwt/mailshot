@@ -70,7 +70,6 @@ const {
   writeSuppression,
   setProfileFlag,
   writeEmailEvent,
-  syncTags,
   getSubscriberEmailsByTag,
   batchGetSubscriberProfiles,
   scanActiveSubscribers,
@@ -140,20 +139,38 @@ describe("upsertSubscriberProfile", () => {
     expect(key.SK).toBe("PROFILE");
   });
 
-  it("includes attribute expressions for subscriber attributes", async () => {
+  it("includes indexed attribute expressions for subscriber attributes including special characters", async () => {
     mockSend.mockResolvedValueOnce({});
 
     await upsertSubscriberProfile("TestTable", {
       email: "user@example.com",
       firstName: "Jane",
-      attributes: { platform: "web", plan: "pro" },
+      attributes: {
+        "plan-tier": "pro",
+        "user.region": "us-east",
+        "fav color": "blue",
+        ignoredUndefined: undefined,
+        nested: { keep: 1, drop: undefined },
+      },
     });
 
     const cmd = mockSend.mock.calls[0][0];
-    expect(cmd.input.UpdateExpression).toContain("#attr_platform = :attr_platform");
-    expect(cmd.input.UpdateExpression).toContain("#attr_plan = :attr_plan");
-    expect(cmd.input.UpdateExpression).not.toContain("attributes.#attr_");
-    expect(cmd.input.ExpressionAttributeNames?.["#attr_platform"]).toBe("platform");
+    expect(cmd.input.UpdateExpression).toContain("#attr_0 = :attr_0");
+    expect(cmd.input.UpdateExpression).toContain("#attr_1 = :attr_1");
+    expect(cmd.input.UpdateExpression).toContain("#attr_2 = :attr_2");
+    expect(cmd.input.UpdateExpression).toContain("#attr_3 = :attr_3");
+    expect(cmd.input.UpdateExpression).not.toContain("#attr_4");
+    expect(cmd.input.ExpressionAttributeNames).toEqual({
+      "#attr_0": "plan-tier",
+      "#attr_1": "user.region",
+      "#attr_2": "fav color",
+      "#attr_3": "nested",
+    });
+    const values = unmarshall(cmd.input.ExpressionAttributeValues);
+    expect(values[":attr_0"]).toBe("pro");
+    expect(values[":attr_1"]).toBe("us-east");
+    expect(values[":attr_2"]).toBe("blue");
+    expect(values[":attr_3"]).toEqual({ keep: 1 });
   });
 });
 
@@ -547,76 +564,6 @@ describe("writeEmailEvent", () => {
   });
 });
 
-// ── Tag operations ─────────────────────────────────────────────────────────
-
-describe("syncTags", () => {
-  it("writes inverted index items and updates PROFILE for new tags", async () => {
-    // getSubscriberProfile returns profile with no existing tags
-    mockSend
-      .mockResolvedValueOnce({
-        Item: marshall({
-          PK: "SUB#user@example.com",
-          SK: "PROFILE",
-          email: "user@example.com",
-          firstName: "Jane",
-          unsubscribed: false,
-          suppressed: false,
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        }),
-      })
-      // PutItem for tag 1
-      .mockResolvedValueOnce({})
-      // PutItem for tag 2
-      .mockResolvedValueOnce({})
-      // UpdateItem for PROFILE tags
-      .mockResolvedValueOnce({});
-
-    await syncTags("TestTable", "user@example.com", ["product-updates", "beta"]);
-
-    // GetItem for profile
-    expect(mockSend.mock.calls[0][0]._type).toBe("GetItem");
-    // Two PutItems for inverted index
-    expect(mockSend.mock.calls[1][0]._type).toBe("PutItem");
-    expect(unmarshall(mockSend.mock.calls[1][0].input.Item).PK).toBe("TAG#product-updates");
-    expect(mockSend.mock.calls[2][0]._type).toBe("PutItem");
-    expect(unmarshall(mockSend.mock.calls[2][0].input.Item).PK).toBe("TAG#beta");
-    // UpdateItem for PROFILE
-    expect(mockSend.mock.calls[3][0]._type).toBe("UpdateItem");
-  });
-
-  it("removes old tags and adds new ones", async () => {
-    mockSend
-      .mockResolvedValueOnce({
-        Item: marshall({
-          PK: "SUB#user@example.com",
-          SK: "PROFILE",
-          email: "user@example.com",
-          firstName: "Jane",
-          unsubscribed: false,
-          suppressed: false,
-          tags: ["old-tag"],
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        }),
-      })
-      // PutItem for new-tag
-      .mockResolvedValueOnce({})
-      // DeleteItem for old-tag
-      .mockResolvedValueOnce({})
-      // UpdateItem for PROFILE tags
-      .mockResolvedValueOnce({});
-
-    await syncTags("TestTable", "user@example.com", ["new-tag"]);
-
-    // PutItem for new tag
-    expect(unmarshall(mockSend.mock.calls[1][0].input.Item).PK).toBe("TAG#new-tag");
-    // DeleteItem for old tag
-    expect(mockSend.mock.calls[2][0]._type).toBe("DeleteItem");
-    expect(unmarshall(mockSend.mock.calls[2][0].input.Key).PK).toBe("TAG#old-tag");
-  });
-});
-
 describe("getSubscriberEmailsByTag", () => {
   it("returns emails from inverted index query", async () => {
     mockSend.mockResolvedValueOnce({
@@ -737,14 +684,18 @@ describe("scanActiveSubscribers", () => {
     expect(cmd.input.FilterExpression).toContain("suppressed = :false");
   });
 
-  it("includes attribute filters", async () => {
+  it("includes indexed attribute filters without collisions", async () => {
     mockSend.mockResolvedValueOnce({ Items: [] });
 
-    await scanActiveSubscribers("TestTable", { plan: "pro" });
+    await scanActiveSubscribers("TestTable", { "plan-tier": "pro", plan_tier: "enterprise" });
 
     const cmd = mockSend.mock.calls[0][0];
-    expect(cmd.input.FilterExpression).toContain("#flt_plan = :flt_plan");
-    expect(cmd.input.ExpressionAttributeNames?.["#flt_plan"]).toBe("plan");
+    expect(cmd.input.FilterExpression).toContain("#flt_0 = :flt_0");
+    expect(cmd.input.FilterExpression).toContain("#flt_1 = :flt_1");
+    expect(cmd.input.ExpressionAttributeNames).toEqual({
+      "#flt_0": "plan-tier",
+      "#flt_1": "plan_tier",
+    });
   });
 });
 
@@ -786,8 +737,11 @@ describe("incrementSequenceCounter", () => {
     }
   });
 
-  it("does nothing for unknown event types", async () => {
+  it("does nothing for unknown or prototype-key event types", async () => {
     await incrementSequenceCounter("TestTable", "seq-1", "weird");
+    await incrementSequenceCounter("TestTable", "seq-1", "toString");
+    await incrementSequenceCounter("TestTable", "seq-1", "constructor");
+    await incrementSequenceCounter("TestTable", "seq-1", "__proto__");
     expect(mockSend).not.toHaveBeenCalled();
   });
 });

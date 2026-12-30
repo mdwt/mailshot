@@ -103,17 +103,14 @@ export function EmailPreviewPane({
   const [sampleJsonError, setSampleJsonError] = React.useState<string | null>(null);
   const [lookupInput, setLookupInput] = React.useState(subscriberEmail);
 
-  // JSON spec editor state
   const [specJsonDraft, setSpecJsonDraft] = React.useState(() =>
     spec ? JSON.stringify(spec, null, 2) : "",
   );
   const [specJsonError, setSpecJsonError] = React.useState<string | null>(null);
   const [specDirty, setSpecDirty] = React.useState(false);
 
-  // HTML view mode (Liquid source vs rendered preview)
   const [htmlMode, setHtmlMode] = React.useState<"raw" | "preview">("raw");
 
-  // Copy states (swap to checkmark for 1.5s)
   const [copiedHtml, setCopiedHtml] = React.useState(false);
   const [copiedText, setCopiedText] = React.useState(false);
 
@@ -224,7 +221,6 @@ export function EmailPreviewPane({
       aria-label="Live email preview and inspector"
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-page"
     >
-      {/* Subtle indeterminate busy bar while rendering */}
       {(rendering || loadingTemplate) && (
         <div
           aria-hidden="true"
@@ -239,7 +235,6 @@ export function EmailPreviewPane({
         onValueChange={onActiveTabChange}
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
-        {/* Top inspector tab strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 hairline-b">
           <TabsList>
             <TabsTrigger value="preview">
@@ -287,14 +282,11 @@ export function EmailPreviewPane({
           </div>
         </div>
 
-        {/* 1. PREVIEW TAB */}
         <TabsContent
           value="preview"
           className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
         >
-          {/* Preview controls + Liquid data bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-page px-3 py-2 hairline-b">
-            {/* Viewport + Dark canvas toggles */}
             <div className="flex items-center gap-2">
               <div
                 role="group"
@@ -347,7 +339,6 @@ export function EmailPreviewPane({
               </Button>
             </div>
 
-            {/* Liquid data mode bar */}
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
@@ -465,7 +456,6 @@ export function EmailPreviewPane({
             </div>
           )}
 
-          {/* Direct edge-to-edge sandboxed email preview (no nested device boxes) */}
           <div
             className={cn(
               "flex min-h-0 flex-1 overflow-auto",
@@ -505,7 +495,6 @@ export function EmailPreviewPane({
           </div>
         </TabsContent>
 
-        {/* 2. PLAIN TEXT TAB */}
         <TabsContent
           value="text"
           className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
@@ -548,7 +537,6 @@ export function EmailPreviewPane({
           </div>
         </TabsContent>
 
-        {/* 3. JSON SPEC TAB */}
         <TabsContent
           value="json"
           className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
@@ -616,7 +604,6 @@ export function EmailPreviewPane({
           </div>
         </TabsContent>
 
-        {/* 4. HTML TAB */}
         <TabsContent
           value="html"
           className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
@@ -679,7 +666,6 @@ export function EmailPreviewPane({
           </div>
         </TabsContent>
 
-        {/* 5. COMPONENTS TAB (56-block library + 6 starter presets) */}
         <TabsContent
           value="components"
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"

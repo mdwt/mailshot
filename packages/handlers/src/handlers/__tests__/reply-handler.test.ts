@@ -342,12 +342,22 @@ describe("reply-handler", () => {
 
     await handler(snsEvent(receiptNotification(rawEmail)));
 
-    // Should still write to Events table
     expect(mockDynamoSend).toHaveBeenCalledOnce();
-    // Should NOT publish to EventBridge
     expect(mockEventBridgeSend).not.toHaveBeenCalled();
-    // Should NOT increment reply counter when uncorrelated
     expect(mockIncrementSequenceCounter).not.toHaveBeenCalled();
+  });
+
+  it("skips malformed JSON and incomplete receipt payloads without throwing", async () => {
+    const event = {
+      Records: [
+        { Sns: { Message: "{not-json" } },
+        { Sns: { Message: JSON.stringify({ notificationType: "Received" }) } },
+      ],
+    } as SNSEvent;
+
+    await expect(handler(event)).resolves.toBeUndefined();
+    expect(mockGetSubscriberProfile).not.toHaveBeenCalled();
+    expect(mockDynamoSend).not.toHaveBeenCalled();
   });
 });
 

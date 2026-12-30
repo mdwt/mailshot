@@ -492,7 +492,7 @@ function StudioComposerBar({
     event.preventDefault();
     const trimmed = mediaUrlInput.trim();
     if (!trimmed) return;
-    if (!/^https?:\/\//i.test(trimmed)) {
+    if (!/^https:\/\//i.test(trimmed)) {
       toast.error("Enter a valid image or media URL starting with https://");
       return;
     }
@@ -519,7 +519,7 @@ function StudioComposerBar({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+        accept="image/png,image/jpeg,image/webp,image/gif"
         multiple
         className="sr-only"
         onChange={(e) => {
@@ -545,7 +545,6 @@ function StudioComposerBar({
             : "border-border-subtle focus-within:border-border-strong",
         )}
       >
-        {/* Drag-and-drop overlay */}
         {isDragging && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-surface-raised/90 text-xs font-medium text-accent">
             <Upload className="mr-1.5 size-4" aria-hidden="true" />
@@ -553,7 +552,6 @@ function StudioComposerBar({
           </div>
         )}
 
-        {/* Attached images & GIFs preview strip */}
         {attachments.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-3 pt-3 pb-1">
             {attachments.map((item) => (
@@ -592,7 +590,6 @@ function StudioComposerBar({
           </div>
         )}
 
-        {/* Auto-growing prompt input */}
         <ComposerPrimitive.Input
           submitMode="enter"
           rows={1}
@@ -604,10 +601,8 @@ function StudioComposerBar({
           className="min-h-[44px] w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-base leading-relaxed text-content-primary placeholder:text-content-tertiary focus:outline-none pointer-fine:text-sm"
         />
 
-        {/* Bottom action toolbar inside composer */}
         <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
           <div className="flex min-w-0 items-center gap-0.5">
-            {/* Single + Add button (Upload image/GIF or paste media URL) */}
             <Popover
               open={addMenuOpen}
               onOpenChange={(open) => {
@@ -688,7 +683,6 @@ function StudioComposerBar({
               </PopoverContent>
             </Popover>
 
-            {/* Compact Model Picker inside composer footer (Claude / v0 pattern) */}
             <Popover>
               <PopoverTrigger asChild>
                 <button
@@ -779,7 +773,6 @@ function StudioComposerBar({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {/* Voice Dictation */}
             <Tooltip content={isListening ? "Stop voice input" : "Voice input"} side="top">
               <button
                 type="button"
@@ -801,7 +794,6 @@ function StudioComposerBar({
               </button>
             </Tooltip>
 
-            {/* Primary Circular Send / Stop */}
             <AuiIf condition={(s) => s.thread.isRunning}>
               <ComposerPrimitive.Cancel asChild>
                 <button
@@ -923,16 +915,24 @@ export function StudioChat({
     () =>
       new AssistantChatTransport({
         api: "/api/studio/chat",
-        body: () => ({
-          currentSpec: requestStateRef.current.currentSpec,
-          currentSubject: requestStateRef.current.currentSubject,
-          theme: requestStateRef.current.theme,
-          aiConfig: requestStateRef.current.aiConfig,
-          attachedMedia:
-            requestStateRef.current.attachedMedia.length > 0
-              ? requestStateRef.current.attachedMedia
-              : undefined,
-        }),
+        body: () => {
+          const snapshot = requestStateRef.current;
+          const attachedMedia = snapshot.attachedMedia;
+          if (attachedMedia.length > 0) {
+            requestStateRef.current = {
+              ...snapshot,
+              attachedMedia: [],
+            };
+            setAttachments((prev) => prev.filter((item) => item.uploading));
+          }
+          return {
+            currentSpec: snapshot.currentSpec,
+            currentSubject: snapshot.currentSubject,
+            theme: snapshot.theme,
+            aiConfig: snapshot.aiConfig,
+            attachedMedia: attachedMedia.length > 0 ? attachedMedia : undefined,
+          };
+        },
       }),
     [],
   );
@@ -972,8 +972,8 @@ export function StudioChat({
   const handleUploadFiles = React.useCallback(async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).slice(0, 4);
     for (const file of files) {
-      if (!file.type.startsWith("image/")) {
-        toast.error(`"${file.name}" isn't a supported image or GIF.`);
+      if (!file.type.startsWith("image/") || file.type === "image/svg+xml") {
+        toast.error(`"${file.name}" isn't a supported PNG, JPEG, WebP, or GIF image.`);
         continue;
       }
 
@@ -1053,10 +1053,6 @@ export function StudioChat({
 
   const handleBeforeSend = React.useCallback(() => {
     setLastError(null);
-    // Clear UI tray shortly after transport reads requestStateRef.current.attachedMedia
-    window.setTimeout(() => {
-      setAttachments([]);
-    }, 80);
   }, []);
 
   const applyContextValue = React.useMemo<ApplyContextValue>(
@@ -1072,7 +1068,6 @@ export function StudioChat({
       aria-label="AI email design chat"
       className="flex h-full min-h-0 flex-1 flex-col bg-surface-page lg:hairline-r"
     >
-      {/* Minimal top strip */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 px-3.5 hairline-b">
         <span className="text-xs font-medium text-content-secondary">Assistant</span>
 
@@ -1102,7 +1097,6 @@ export function StudioChat({
         </div>
       </div>
 
-      {/* Inline friendly error banner */}
       {lastError && (
         <div
           role="alert"
@@ -1128,7 +1122,6 @@ export function StudioChat({
         </div>
       )}
 
-      {/* Assistant-UI Thread (flex-1) + Bottom-Pinned Composer (shrink-0) */}
       <EmailToolApplyContext.Provider value={applyContextValue}>
         <AssistantRuntimeProvider runtime={runtime}>
           <ThreadBridge
@@ -1180,7 +1173,6 @@ export function StudioChat({
               </div>
             </ThreadPrimitive.Viewport>
 
-            {/* Floating scroll-to-bottom pill */}
             <ThreadPrimitive.ScrollToBottom asChild>
               <button
                 type="button"
@@ -1191,7 +1183,6 @@ export function StudioChat({
               </button>
             </ThreadPrimitive.ScrollToBottom>
 
-            {/* Bottom-pinned multimodal composer */}
             <StudioComposerBar
               attachments={attachments}
               onUploadFiles={handleUploadFiles}

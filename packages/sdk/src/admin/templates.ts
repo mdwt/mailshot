@@ -14,6 +14,7 @@ import {
   PROFILE_SK,
   SUPPRESSION_SK,
   extractAttributes,
+  formatFromAddress,
   htmlToPlainText,
 } from "@mailshot/shared";
 import type { EmailTemplateSpecDocument, SenderConfig, SuppressionRecord } from "@mailshot/shared";
@@ -49,17 +50,26 @@ export interface SendTestEmailInput {
   bypassSuppression?: boolean;
 }
 
-function normalizeTemplateKey(key: string): string {
-  return key.replace(/\.(html|txt|email\.json)$/, "");
+export interface UploadMediaResult {
+  key: string;
+  url: string;
+  s3Uri: string;
+  hosted: boolean;
 }
 
-function formatFromAddress(fromEmail: string, fromName?: string): string {
-  const cleanEmail = fromEmail.replace(/[\r\n]/g, "").trim();
-  if (!fromName) return cleanEmail;
-  const cleanName = fromName.replace(/[\r\n]+/g, " ").trim();
-  if (!cleanName) return cleanEmail;
-  const escaped = cleanName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `"${escaped}" <${cleanEmail}>`;
+export async function renderLiquid(
+  template: string,
+  variables: Record<string, unknown>,
+): Promise<string> {
+  return liquid.parseAndRender(template, {
+    unsubscribeUrl: "https://example.com/unsubscribe?token=preview",
+    currentYear: new Date().getFullYear(),
+    ...variables,
+  });
+}
+
+function normalizeTemplateKey(key: string): string {
+  return key.replace(/\.(html|txt|email\.json)$/, "");
 }
 
 export class TemplatesService {
@@ -73,18 +83,28 @@ export class TemplatesService {
   async listRaw(
     prefix?: string,
   ): Promise<Array<{ key?: string; size?: number; lastModified?: string }>> {
-    const res = await this.s3.send(
-      new ListObjectsV2Command({
-        Bucket: this.config.templateBucketName,
-        Prefix: prefix,
-      }),
-    );
+    const items: Array<{ key?: string; size?: number; lastModified?: string }> = [];
+    let continuationToken: string | undefined;
 
-    return (res.Contents ?? []).map((obj) => ({
-      key: obj.Key,
-      size: obj.Size,
-      lastModified: obj.LastModified?.toISOString(),
-    }));
+    do {
+      const res = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.config.templateBucketName,
+          Prefix: prefix,
+          ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+        }),
+      );
+      for (const obj of res.Contents ?? []) {
+        items.push({
+          key: obj.Key,
+          size: obj.Size,
+          lastModified: obj.LastModified?.toISOString(),
+        });
+      }
+      continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    return items;
   }
 
   async list(prefix?: string): Promise<TemplateListItem[]> {
@@ -229,13 +249,15 @@ export class TemplatesService {
   }
 
   /**
-   * Upload an image or GIF asset to the template bucket under `_media/` for embedding in emails.
+   * Upload an image or GIF asset to the template bucket under `_media/`.
+   * Returns a public URL with `hosted: true` only when `mediaBaseUrl` (or `MEDIA_BASE_URL`) is configured,
+   * because the default template bucket blocks public access.
    */
   async uploadMedia(input: {
     filename: string;
     contentType: string;
     body: Uint8Array;
-  }): Promise<{ key: string; url: string }> {
+  }): Promise<UploadMediaResult> {
     const cleanName = input.filename
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, "-")
@@ -254,8 +276,18 @@ export class TemplatesService {
       }),
     );
 
-    const url = `https://${this.config.templateBucketName}.s3.${this.config.region}.amazonaws.com/${key}`;
-    return { key, url };
+    const s3Uri = `s3://${this.config.templateBucketName}/${key}`;
+    const mediaBaseUrl = this.config.mediaBaseUrl?.trim() || process.env.MEDIA_BASE_URL?.trim();
+    if (mediaBaseUrl) {
+      return {
+        key,
+        url: `${mediaBaseUrl.replace(/\/+$/, "")}/${key}`,
+        s3Uri,
+        hosted: true,
+      };
+    }
+
+    return { key, url: s3Uri, s3Uri, hosted: false };
   }
 
   async previewWithSubscriber(
@@ -288,11 +320,7 @@ export class TemplatesService {
   }
 
   async renderLiquid(template: string, variables: Record<string, unknown>): Promise<string> {
-    return liquid.parseAndRender(template, {
-      unsubscribeUrl: "https://example.com/unsubscribe?token=preview",
-      currentYear: new Date().getFullYear(),
-      ...variables,
-    });
+    return renderLiquid(template, variables);
   }
 
   async validate(templateKey: string): Promise<{
@@ -361,7 +389,7 @@ export class TemplatesService {
       .replace(/[\r\n]+/g, " ")
       .trim();
 
-    const fromAddress = formatFromAddress(input.sender.fromEmail, input.sender.fromName);
+    const fromAddress = formatFromAddress(input.sender.fromName, input.sender.fromEmail);
     const cleanReplyTo = input.sender.replyToEmail?.replace(/[\r\n]/g, "").trim();
 
     const res = await this.ses.send(

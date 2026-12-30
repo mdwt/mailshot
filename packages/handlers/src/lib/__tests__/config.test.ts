@@ -73,4 +73,21 @@ describe("resolveConfig", () => {
     const { requireUnsubscribeSecret } = await loadConfigModule();
     expect(requireUnsubscribeSecret({ unsubscribeSecret: "s3cr3t" })).toBe("s3cr3t");
   });
+
+  it("parses valid positive DATA_TTL_DAYS and ignores invalid or non-positive values", async () => {
+    process.env.TABLE_NAME = "MainTable";
+    process.env.EVENTS_TABLE_NAME = "EventsTable";
+    process.env.TEMPLATE_BUCKET = "my-bucket";
+    process.env.SES_CONFIG_SET = "my-config-set";
+
+    const { resolveConfig } = await loadConfigModule();
+
+    process.env.DATA_TTL_DAYS = "90";
+    expect(resolveConfig().dataTtlDays).toBe(90);
+
+    for (const invalid of ["", "abc", "0", "-10", "12.5", "NaN"]) {
+      process.env.DATA_TTL_DAYS = invalid;
+      expect(resolveConfig().dataTtlDays).toBeUndefined();
+    }
+  });
 });

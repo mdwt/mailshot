@@ -37,7 +37,6 @@ export const handler = async (
 
     const config = resolveConfig();
 
-    // ── Build subscriber list ──────────────────────────────────────────────
     const subscribers = await resolveSubscribers(config.tableName, event);
 
     logger.debug("Subscribers resolved", {
@@ -68,7 +67,6 @@ export const handler = async (
       return { broadcastId: event.broadcastId, audienceSize: 0, dryRun: false };
     }
 
-    // ── Fan out via SQS ────────────────────────────────────────────────────
     const queueUrl = process.env.BROADCAST_QUEUE_URL;
     if (!queueUrl) {
       throw new Error("BROADCAST_QUEUE_URL environment variable is required");
@@ -89,7 +87,7 @@ export const handler = async (
             email: sub.email,
             firstName: sub.firstName,
             attributes: extractAttributes(sub),
-            tags: Array.isArray(sub.tags) ? (sub.tags as string[]) : undefined,
+            tags: Array.isArray(sub.tags) ? sub.tags : undefined,
           },
         };
         return {
@@ -101,7 +99,6 @@ export const handler = async (
       await sendSqsBatchWithRetry(queueUrl, entries, event.broadcastId);
     }
 
-    // ── Record broadcast completion ─────────────────────────────────────────
     await recordBroadcastSent(config.tableName, event, subscribers.length);
 
     logger.info("Broadcast queued", {
@@ -203,16 +200,17 @@ async function resolveSubscribers(
   event: BroadcastInput,
 ): Promise<SubscriberProfile[]> {
   const { filters } = event;
-  const hasTags = filters?.tags && filters.tags.length > 0;
-  const hasAttributes = filters?.attributes && Object.keys(filters.attributes).length > 0;
+  const tagFilters = filters?.tags && filters.tags.length > 0 ? filters.tags : undefined;
+  const attributeFilters =
+    filters?.attributes && Object.keys(filters.attributes).length > 0
+      ? filters.attributes
+      : undefined;
 
-  if (hasTags) {
-    // Query inverted index for each tag, intersect results
+  if (tagFilters) {
     const tagSets = await Promise.all(
-      filters!.tags!.map((tag) => getSubscriberEmailsByTag(tableName, tag)),
+      tagFilters.map((tag) => getSubscriberEmailsByTag(tableName, tag)),
     );
 
-    // Intersect: subscriber must have ALL tags
     let emailSet = new Set(tagSets[0]);
     for (let i = 1; i < tagSets.length; i++) {
       const next = new Set(tagSets[i]);
@@ -221,21 +219,18 @@ async function resolveSubscribers(
 
     if (emailSet.size === 0) return [];
 
-    // Fetch full profiles
     const profiles = await batchGetSubscriberProfiles(tableName, [...emailSet]);
 
-    // Filter out inactive subscribers and apply attribute filters
     return profiles.filter((p) => {
       if (p.unsubscribed || p.suppressed) return false;
-      if (hasAttributes) {
-        for (const [key, value] of Object.entries(filters!.attributes!)) {
-          if ((p as Record<string, unknown>)[key] !== value) return false;
+      if (attributeFilters) {
+        for (const [key, value] of Object.entries(attributeFilters)) {
+          if (p[key] !== value) return false;
         }
       }
       return true;
     });
   }
 
-  // No tag filter — scan with attribute filters
-  return scanActiveSubscribers(tableName, hasAttributes ? filters!.attributes : undefined);
+  return scanActiveSubscribers(tableName, attributeFilters);
 }

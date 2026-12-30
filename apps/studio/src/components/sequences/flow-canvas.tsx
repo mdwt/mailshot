@@ -335,7 +335,6 @@ function FlowCanvasInner({
     [definition, funnelByTemplate, showStats, selectedNodeId],
   );
 
-  // Re-fit gently when node count changes
   const prevNodeCount = React.useRef(nodes.length);
   React.useEffect(() => {
     if (prevNodeCount.current !== nodes.length) {
@@ -363,7 +362,6 @@ function FlowCanvasInner({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Toolbar (borderless recessed well) */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-sunken/70 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           {readOnly ? (
@@ -448,7 +446,6 @@ function FlowCanvasInner({
         </div>
       </div>
 
-      {/* Canvas */}
       <div className="relative h-[560px] w-full overflow-hidden rounded-xl border border-border-subtle bg-surface-page">
         <ReactFlow
           nodes={nodes}
@@ -475,7 +472,6 @@ function FlowCanvasInner({
         </ReactFlow>
       </div>
 
-      {/* Side rail wells: Event emails & Exit events */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <section className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-4">
           <div className="flex items-center justify-between gap-2">

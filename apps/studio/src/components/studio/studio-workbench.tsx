@@ -129,7 +129,6 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
     [spec, theme, subject, sampleData, subscriberEmail],
   );
 
-  // Debounced server-side re-render when spec, theme, subject, or Liquid context changes
   React.useEffect(() => {
     if (!didMountRef.current) {
       didMountRef.current = true;
@@ -349,7 +348,6 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
 
   return (
     <div className="-mx-4 -my-6 flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-surface-page sm:-mx-6 lg:-mx-8 lg:h-dvh xl:border-x xl:border-border-subtle">
-      {/* Top Studio Toolbar */}
       <StudioToolbar
         templateKey={templateKey}
         onTemplateKeyChange={setTemplateKey}
@@ -371,7 +369,6 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
         onPublish={handlePublish}
       />
 
-      {/* Mobile pane toggle (< lg) */}
       <div className="grid grid-cols-2 gap-1 bg-surface-sunken/70 p-1.5 hairline-b lg:hidden">
         <button
           type="button"
@@ -403,7 +400,6 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
         </button>
       </div>
 
-      {/* Main Split-Pane Workbench */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)]">
         <div
           className={cn(
@@ -453,7 +449,6 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
         </div>
       </div>
 
-      {/* Brand Kit Dialog */}
       <BrandThemeDialog
         open={brandOpen}
         onOpenChange={setBrandOpen}
@@ -463,7 +458,6 @@ export function StudioWorkbench({ initialData }: StudioWorkbenchProps) {
         onSaved={setTheme}
       />
 
-      {/* Test Send Dialog */}
       <TestSendDialog
         open={testSendOpen}
         onOpenChange={setTestSendOpen}

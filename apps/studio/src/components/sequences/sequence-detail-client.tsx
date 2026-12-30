@@ -36,6 +36,10 @@ function statusBadge(status: SequenceDeployStatus) {
       return <Badge tone="accent">Local draft</Badge>;
     case "deployed-only":
       return <Badge tone="neutral">Cloud only</Badge>;
+    default: {
+      const _exhaustive: never = status;
+      return _exhaustive;
+    }
   }
 }
 
@@ -129,7 +133,6 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Breadcrumb */}
       <div>
         <Link
           href="/sequences"
@@ -140,7 +143,6 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
         </Link>
       </div>
 
-      {/* Header */}
       <header className="flex flex-col gap-4 pb-5 hairline-b sm:flex-row sm:items-end sm:justify-between">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -179,7 +181,6 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
         )}
       </header>
 
-      {/* Warnings / local error banners (borderless recessed wells) */}
       {initialData.local?.error && (
         <div role="alert" className="rounded-xl bg-danger-soft/80 px-4 py-3 text-sm text-danger">
           Could not evaluate local sequence.config.ts: {initialData.local.error}
@@ -197,7 +198,6 @@ export function SequenceDetailClient({ initialData }: SequenceDetailClientProps)
         </div>
       )}
 
-      {/* Tabs */}
       <Tabs defaultValue="flow" className="flex flex-col gap-5">
         <TabsList>
           <TabsTrigger value="flow">Flow & editor</TabsTrigger>

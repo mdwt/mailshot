@@ -3,24 +3,22 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vm from "node:vm";
 import * as esbuild from "esbuild";
-import { parseEnvFile } from "@mailshot/sdk/admin";
-import type {
-  EmailTemplateSpecDocument,
-  SequenceDefinition,
-  SequenceStep,
-  SenderConfig,
-  SubscriberMapping,
+import {
+  formatEnvValue,
+  isValidEnvKey,
+  parseEnvContent,
+  type EmailTemplateSpecDocument,
+  type SequenceDefinition,
 } from "@mailshot/shared";
+import {
+  resolveInsideDir,
+  splitSafeTemplateKey,
+  type LocalTemplateEntry,
+} from "@/lib/local-templates";
+import { generateCanonicalSequenceSource } from "@/lib/sequence-serializer";
 
-export interface LocalTemplateEntry {
-  key: string;
-  htmlPath?: string;
-  textPath?: string;
-  specPath?: string;
-  hasHtml: boolean;
-  hasSpec: boolean;
-  updatedAt?: string;
-}
+export { generateCanonicalSequenceSource };
+export type { LocalTemplateEntry };
 
 export interface LocalSequenceEntry {
   dir: string;
@@ -242,163 +240,6 @@ function normalizeWhitespace(input: string): string {
   return input.replace(/\r\n/g, "\n").trim();
 }
 
-function quote(value: string): string {
-  return JSON.stringify(value);
-}
-
-function indent(level: number): string {
-  return "  ".repeat(level);
-}
-
-function formatSender(sender: SenderConfig, level: number): string {
-  const pad = indent(level);
-  const inner = indent(level + 1);
-  const lines: string[] = [
-    `${inner}fromEmail: ${quote(sender.fromEmail)},`,
-    `${inner}fromName: ${quote(sender.fromName)},`,
-  ];
-  if (sender.replyToEmail !== undefined) {
-    lines.push(`${inner}replyToEmail: ${quote(sender.replyToEmail)},`);
-  }
-  if (sender.captureReplies !== undefined) {
-    lines.push(`${inner}captureReplies: ${String(sender.captureReplies)},`);
-  }
-  if (sender.forwardRepliesTo !== undefined) {
-    lines.push(`${inner}forwardRepliesTo: ${quote(sender.forwardRepliesTo)},`);
-  }
-  if (sender.listUnsubscribe !== undefined) {
-    lines.push(`${inner}listUnsubscribe: ${String(sender.listUnsubscribe)},`);
-  }
-  return `{\n${lines.join("\n")}\n${pad}}`;
-}
-
-function formatMapping(mapping: SubscriberMapping, level: number): string {
-  const pad = indent(level);
-  const inner = indent(level + 1);
-  const lines: string[] = [
-    `${inner}email: ${quote(mapping.email)},`,
-    `${inner}firstName: ${quote(mapping.firstName)},`,
-  ];
-  if (mapping.attributes !== undefined) {
-    lines.push(`${inner}attributes: ${quote(mapping.attributes)},`);
-  }
-  return `{\n${lines.join("\n")}\n${pad}}`;
-}
-
-function formatSteps(steps: SequenceStep[], level: number): string {
-  if (steps.length === 0) return "[]";
-  const pad = indent(level);
-  const items = steps.map((step) => formatStep(step, level + 1));
-  return `[\n${items.join(",\n")},\n${pad}]`;
-}
-
-function formatStep(step: SequenceStep, level: number): string {
-  const pad = indent(level);
-  const inner = indent(level + 1);
-  const lines: string[] = [`${inner}type: ${quote(step.type)},`];
-
-  if (step.type === "send") {
-    if (step.variants && step.variants.length > 0) {
-      const variantLines = step.variants.map(
-        (v) =>
-          `${indent(level + 2)}{ templateKey: ${quote(v.templateKey)}, subject: ${quote(v.subject)} }`,
-      );
-      lines.push(`${inner}variants: [\n${variantLines.join(",\n")},\n${inner}],`);
-    } else {
-      if (step.templateKey !== undefined) {
-        lines.push(`${inner}templateKey: ${quote(step.templateKey)},`);
-      }
-      if (step.subject !== undefined) {
-        lines.push(`${inner}subject: ${quote(step.subject)},`);
-      }
-    }
-  } else if (step.type === "wait") {
-    if (step.days !== undefined) lines.push(`${inner}days: ${step.days},`);
-    if (step.hours !== undefined) lines.push(`${inner}hours: ${step.hours},`);
-    if (step.minutes !== undefined) lines.push(`${inner}minutes: ${step.minutes},`);
-  } else if (step.type === "condition") {
-    lines.push(`${inner}check: ${quote(step.check)},`);
-    if (step.field !== undefined) lines.push(`${inner}field: ${quote(step.field)},`);
-    if (step.value !== undefined) lines.push(`${inner}value: ${quote(step.value)},`);
-    if (step.templateKey !== undefined) {
-      lines.push(`${inner}templateKey: ${quote(step.templateKey)},`);
-    }
-    lines.push(`${inner}then: ${formatSteps(step.then, level + 1)},`);
-    if (step.else && step.else.length > 0) {
-      lines.push(`${inner}else: ${formatSteps(step.else, level + 1)},`);
-    }
-  } else if (step.type === "choice") {
-    lines.push(`${inner}field: ${quote(step.field)},`);
-    const branchItems = step.branches.map((branch) => {
-      const bPad = indent(level + 2);
-      const bInner = indent(level + 3);
-      return `${bPad}{\n${bInner}value: ${quote(branch.value)},\n${bInner}steps: ${formatSteps(branch.steps, level + 3)},\n${bPad}}`;
-    });
-    lines.push(`${inner}branches: [\n${branchItems.join(",\n")},\n${inner}],`);
-    if (step.default && step.default.length > 0) {
-      lines.push(`${inner}default: ${formatSteps(step.default, level + 1)},`);
-    }
-  }
-
-  return `${pad}{\n${lines.join("\n")}\n${pad}}`;
-}
-
-/**
- * Serialize a SequenceDefinition into clean, canonical TypeScript source for sequence.config.ts.
- */
-export function generateCanonicalSequenceSource(def: SequenceDefinition): string {
-  const fields: string[] = [`  id,`, `  sender: ${formatSender(def.sender, 1)},`];
-
-  if (def.transactional !== undefined) {
-    fields.push(`  transactional: ${String(def.transactional)},`);
-  }
-
-  fields.push(
-    `  trigger: {\n    detailType: ${quote(def.trigger.detailType)},\n    subscriberMapping: ${formatMapping(def.trigger.subscriberMapping, 2)},\n  },`,
-  );
-  fields.push(`  timeoutMinutes: ${def.timeoutMinutes},`);
-  fields.push(`  steps: ${formatSteps(def.steps, 1)},`);
-
-  if (def.events && def.events.length > 0) {
-    const eventItems = def.events.map((ev) => {
-      const evLines = [
-        `      detailType: ${quote(ev.detailType)},`,
-        `      templateKey: ${quote(ev.templateKey)},`,
-        `      subject: ${quote(ev.subject)},`,
-      ];
-      if (ev.subscriberMapping) {
-        evLines.push(`      subscriberMapping: ${formatMapping(ev.subscriberMapping, 3)},`);
-      }
-      return `    {\n${evLines.join("\n")}\n    }`;
-    });
-    fields.push(`  events: [\n${eventItems.join(",\n")},\n  ],`);
-  }
-
-  if (def.exitOn && def.exitOn.length > 0) {
-    const exitItems = def.exitOn.map((ex) => {
-      const exLines = [`      detailType: ${quote(ex.detailType)},`];
-      if (ex.subscriberMapping) {
-        exLines.push(`      subscriberMapping: ${formatMapping(ex.subscriberMapping, 3)},`);
-      }
-      return `    {\n${exLines.join("\n")}\n    }`;
-    });
-    fields.push(`  exitOn: [\n${exitItems.join(",\n")},\n  ],`);
-  }
-
-  return [
-    `import type { SequenceDefinition } from "@mailshot/shared";`,
-    ``,
-    `const id = ${quote(def.id)};`,
-    ``,
-    `const sequence: SequenceDefinition = {`,
-    ...fields,
-    `};`,
-    ``,
-    `export default sequence;`,
-    ``,
-  ].join("\n");
-}
-
 /**
  * Write a SequenceDefinition to sequences/<dir>/sequence.config.ts.
  */
@@ -408,7 +249,11 @@ export function saveLocalSequence(
   def: SequenceDefinition,
 ): { configPath: string; source: string } {
   const safeDir = assertSafeSegment(dir, "sequence directory");
-  const targetDir = path.join(projectDir, "sequences", safeDir);
+  const sequencesRoot = path.join(projectDir, "sequences");
+  const targetDir = resolveInsideDir(sequencesRoot, safeDir);
+  if (!targetDir) {
+    throw new Error(`Invalid sequence directory: "${dir}"`);
+  }
   fs.mkdirSync(targetDir, { recursive: true });
 
   const configPath = path.join(targetDir, "sequence.config.ts");
@@ -429,38 +274,54 @@ export function saveLocalTemplate(
   text?: string,
   spec?: EmailTemplateSpecDocument | Record<string, unknown>,
 ): { htmlPath: string; textPath?: string; specPath?: string } {
-  const normalizedKey = templateKey.replace(/^\/+|\/+$/g, "");
-  const parts = normalizedKey.split("/");
-  const seqId = assertSafeSegment(parts.length > 1 ? parts[0]! : "broadcasts", "sequence id");
-  const templateName = assertSafeSegment(
-    (parts.length > 1 ? parts.slice(1).join("-") : parts[0]!).replace(
-      /\.(html|txt|email\.json)$/i,
-      "",
-    ),
-    "template name",
-  );
+  const parsed = splitSafeTemplateKey(templateKey);
+  if (!parsed) {
+    throw new Error(`Invalid template key: "${templateKey}"`);
+  }
 
-  const buildDir = path.join(projectDir, "build", seqId, "templates");
+  const buildRoot = path.join(projectDir, "build");
+  const buildDir = resolveInsideDir(buildRoot, path.join(parsed.seqId, "templates"));
+  if (!buildDir) {
+    throw new Error(`Invalid template path for key: "${templateKey}"`);
+  }
   fs.mkdirSync(buildDir, { recursive: true });
 
-  const htmlPath = path.join(buildDir, `${templateName}.html`);
+  const htmlPath = resolveInsideDir(buildDir, `${parsed.name}.html`);
+  if (!htmlPath) {
+    throw new Error(`Invalid template filename: "${parsed.name}"`);
+  }
   fs.writeFileSync(htmlPath, html, "utf-8");
 
   let textPath: string | undefined;
   if (typeof text === "string") {
-    textPath = path.join(buildDir, `${templateName}.txt`);
+    const resolvedText = resolveInsideDir(buildDir, `${parsed.name}.txt`);
+    if (!resolvedText) {
+      throw new Error(`Invalid template filename: "${parsed.name}"`);
+    }
+    textPath = resolvedText;
     fs.writeFileSync(textPath, text, "utf-8");
   }
 
   let specPath: string | undefined;
   if (spec) {
     const serialized = `${JSON.stringify(spec, null, 2)}\n`;
-    const buildSpecPath = path.join(buildDir, `${templateName}.email.json`);
+    const buildSpecPath = resolveInsideDir(buildDir, `${parsed.name}.email.json`);
+    if (!buildSpecPath) {
+      throw new Error(`Invalid template filename: "${parsed.name}"`);
+    }
     fs.writeFileSync(buildSpecPath, serialized, "utf-8");
 
-    const seqSpecsDir = path.join(projectDir, "sequences", seqId, "specs");
+    const sequencesRoot = path.join(projectDir, "sequences");
+    const seqSpecsDir = resolveInsideDir(sequencesRoot, path.join(parsed.seqId, "specs"));
+    if (!seqSpecsDir) {
+      throw new Error(`Invalid sequence specs path for key: "${templateKey}"`);
+    }
     fs.mkdirSync(seqSpecsDir, { recursive: true });
-    specPath = path.join(seqSpecsDir, `${templateName}.email.json`);
+    const resolvedSpec = resolveInsideDir(seqSpecsDir, `${parsed.name}.email.json`);
+    if (!resolvedSpec) {
+      throw new Error(`Invalid template filename: "${parsed.name}"`);
+    }
+    specPath = resolvedSpec;
     fs.writeFileSync(specPath, serialized, "utf-8");
   }
 
@@ -471,14 +332,11 @@ export function saveLocalTemplate(
  * Read key-value pairs from the project's .env file.
  */
 export function readProjectEnv(projectDir: string): Record<string, string> {
-  return parseEnvFile(path.join(projectDir, ".env"));
-}
-
-function formatEnvValue(value: string): string {
-  if (/[\s#"'`]/.test(value)) {
-    return JSON.stringify(value);
+  const envPath = path.join(projectDir, ".env");
+  if (!fs.existsSync(envPath)) {
+    return {};
   }
-  return value;
+  return parseEnvContent(fs.readFileSync(envPath, "utf-8"));
 }
 
 /**
@@ -489,6 +347,12 @@ export function writeProjectEnv(
   projectDir: string,
   updates: Record<string, string | null | undefined>,
 ): Record<string, string> {
+  for (const key of Object.keys(updates)) {
+    if (!isValidEnvKey(key)) {
+      throw new Error(`Invalid environment variable key: "${key}"`);
+    }
+  }
+
   const envPath = path.join(projectDir, ".env");
   const existingContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf-8") : "";
   const lines = existingContent.length > 0 ? existingContent.split(/\r?\n/) : [];
@@ -592,6 +456,10 @@ function resolveProjectCommand(
           ? ["run", "cdk:destroy"]
           : ["exec", "dotenv", "--", "cdk", "destroy", "--force"],
       };
+    default: {
+      const _exhaustive: never = step;
+      throw new Error(`Unsupported project command step: ${String(_exhaustive)}`);
+    }
   }
 }
 
@@ -671,66 +539,4 @@ export async function runProjectCommand(
       });
     });
   });
-}
-
-/**
- * Async iterator variant of runProjectCommand for SSE streaming route handlers.
- */
-export async function* streamProjectCommand(
-  projectDir: string,
-  step: ProjectCommandStep,
-  signal?: AbortSignal,
-): AsyncGenerator<
-  | { type: "chunk"; stream: "stdout" | "stderr"; text: string }
-  | { type: "done"; result: ProjectCommandResult }
-> {
-  const queue: Array<
-    | { type: "chunk"; stream: "stdout" | "stderr"; text: string }
-    | { type: "done"; result: ProjectCommandResult }
-  > = [];
-  let notify: (() => void) | null = null;
-  let finished = false;
-  let runError: unknown = null;
-
-  const push = (item: (typeof queue)[number]) => {
-    queue.push(item);
-    if (notify) {
-      const fn = notify;
-      notify = null;
-      fn();
-    }
-  };
-
-  runProjectCommand(projectDir, step, {
-    signal,
-    onChunk: (chunk) => push({ type: "chunk", ...chunk }),
-  })
-    .then((result) => {
-      finished = true;
-      push({ type: "done", result });
-    })
-    .catch((err) => {
-      runError = err;
-      finished = true;
-      if (notify) {
-        const fn = notify;
-        notify = null;
-        fn();
-      }
-    });
-
-  while (!finished || queue.length > 0) {
-    if (queue.length === 0) {
-      await new Promise<void>((resolve) => {
-        notify = resolve;
-      });
-    }
-    while (queue.length > 0) {
-      yield queue.shift()!;
-    }
-  }
-
-  if (runError) {
-    throw runError;
-  }
 }

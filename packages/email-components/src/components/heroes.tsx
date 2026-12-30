@@ -116,7 +116,6 @@ export function createHeroComponents(theme: EmailBrandTheme) {
 
   return {
     HeroSection,
-    // Backward-compatible alias
     Hero: HeroSection,
 
     HeroBackground: ({

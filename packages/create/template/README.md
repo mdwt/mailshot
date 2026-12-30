@@ -1,64 +1,96 @@
 # {{PROJECT_NAME}}
 
-Serverless email sequences on AWS, powered by [mailshot](https://github.com/mdwt/mailshot).
+Serverless email sequences on AWS, powered by [Mailshot](https://github.com/mdwt/mailshot).
 
 ## Setup
 
-Open Claude Code and describe what you need:
+Open Claude Code in this project and run a workflow skill:
 
-```
-"Set up my environment"           → configures .env with your AWS resources
-"Create a welcome sequence"       → generates sequence config + templates
-"Deploy"                          → validates, builds, deploys to AWS
-```
+- `/setup-env` configures `.env` with your AWS resources.
+- `/create-sequence` generates a sequence config and email templates.
+- `/deploy` validates, builds, and deploys your stack to AWS.
+- `/teardown` tears down the deployed stack and optionally removes retained data.
 
-Or run the setup manually:
+To run setup and deployment manually instead:
 
 ```bash
 cp .env.example .env              # Fill in your AWS details
 pnpm build                        # Build all sequences
-npx cdk deploy                    # Deploy to AWS
+pnpm synth                        # Synthesize CloudFormation from .env
+pnpm cdk:deploy                   # Deploy the stack to AWS
 ```
 
-## Creating sequences
+## Create sequences
 
-Each sequence lives in `sequences/<name>/` and is auto-discovered by CDK. A sequence has:
+Each sequence lives under `sequences/<name>/`, and CDK discovers it automatically. Every sequence contains three pieces:
 
-- **`sequence.config.ts`** - defines the trigger event, email steps, delays, and branching logic
-- **`src/emails/`** - email templates (HTML with Liquid variables for personalization)
-- **`src/render.ts`** - renders templates to static HTML for deployment
+- **`sequence.config.ts`.** Defines the required `sender`, trigger event, `timeoutMinutes`, email steps, delays, and branches.
+- **`src/emails/`.** Holds your email templates (HTML with LiquidJS variables).
+- **`src/render.ts`.** Renders templates to static `.html` files in `build/<name>/templates/`.
 
-Ask Claude Code to create one - just describe your sequence and it generates everything.
+```typescript
+import type { SequenceDefinition } from "@mailshot/shared";
 
-- **Transactional sequences** — mark a sequence `transactional: true` so onboarding/receipts reach subscribers who opted out of marketing (bounce/complaint suppression still applies).
+export default {
+  id: "welcome",
+  sender: {
+    fromEmail: "hello@example.com",
+    fromName: "Acme",
+  },
+  trigger: {
+    detailType: "user.signed_up",
+    subscriberMapping: {
+      email: "$.detail.email",
+      firstName: "$.detail.firstName",
+      attributes: "$.detail",
+    },
+  },
+  timeoutMinutes: 43200,
+  steps: [
+    { type: "send", templateKey: "welcome/day-0", subject: "Welcome, {{ firstName }}" },
+    { type: "wait", days: 2 },
+    { type: "send", templateKey: "welcome/day-2", subject: "Quick tip to get started" },
+  ],
+} satisfies SequenceDefinition;
+```
+
+Set `transactional: true` on a sequence when onboarding or receipt emails must reach marketing-unsubscribed subscribers. Bounce and complaint suppression always applies.
 
 ## Templates
 
-Templates are HTML files. Use any tool to produce them - React Email, `@mailshot/email-components`, MJML, raw HTML, or the visual AI Email Designer inside Mailshot Studio. At send time, mailshot renders [LiquidJS](https://liquidjs.com/) variables (and auto-generates a clean plain-text fallback when sending):
+Mailshot sends `.html` files rendered with [LiquidJS](https://liquidjs.com/) at send time and generates a plain-text fallback automatically. Build templates with React Email, `@mailshot/email-components`, MJML, raw HTML, or Mailshot Studio.
 
 ```html
 <h1>Hey {{ firstName }},</h1>
-<p>Welcome aboard.</p>
+<p>Welcome aboard. You signed up with {{ email }}.</p>
+<p>&copy; {{ currentYear }} Acme</p>
 <a href="{{ unsubscribeUrl }}">Unsubscribe</a>
 ```
 
-Any subscriber attribute from your triggering event is available as a Liquid variable. Full Liquid syntax is supported: conditionals, loops, filters.
+Built-in Liquid variables available in every template:
+
+- `{{ firstName }}` renders the subscriber's first name.
+- `{{ email }}` renders the subscriber's normalized email address.
+- `{{ currentYear }}` renders the current four-digit year.
+- `{{ unsubscribeUrl }}` renders the signed one-click unsubscribe link.
+
+Every subscriber attribute from your triggering event is also available as a Liquid variable. LiquidJS supports conditionals, loops, and filters.
 
 ## Mailshot Studio
 
-Launch the local web dashboard and AI email designer against your deployed AWS stack:
+Launch the local web dashboard and AI Email Design Studio against your AWS stack:
 
 ```bash
 pnpm studio
 ```
 
-Mailshot Studio reads `.env` and your local AWS credentials to manage subscribers, tags, sequences, broadcasts (including scheduled sends), engagement analytics, and AI-assisted email design powered by `@mailshot/email-components`.
+Mailshot Studio reads `.env` and your local AWS credentials. It manages subscribers, tags, sequences, immediate and scheduled broadcasts, engagement analytics, and AI email design powered by `@mailshot/email-components`.
 
-You can also deploy `@mailshot/studio` to **Vercel** (or any Next.js host) for a hosted team dashboard by configuring your AWS credentials, stack environment variables, and AI provider keys in the project settings.
+You can also deploy `@mailshot/studio` to Vercel or another Next.js host for shared team access. Set your AWS credentials, stack variables, and AI provider keys in the hosting environment.
 
 ## SDK (`@mailshot/sdk`)
 
-Use `@mailshot/sdk` from your application backend to emit events, register subscribers, mutate tags, and trigger broadcasts, or use `@mailshot/sdk/plugin` for webhook handlers and `@mailshot/sdk/admin` for full control-plane queries:
+Use `@mailshot/sdk` in your backend to emit events, register subscribers, update tags, and send broadcasts. Use `@mailshot/sdk/plugin` for webhook handlers and `@mailshot/sdk/admin` for control-plane queries.
 
 ```typescript
 import { Mailshot } from "@mailshot/sdk";
@@ -88,17 +120,17 @@ build/              Generated artifacts (gitignored)
 
 ## Commands
 
-| Command                    | What it does                                     |
-| -------------------------- | ------------------------------------------------ |
-| `pnpm build`               | Build all sequences (compile + render templates) |
-| `pnpm studio`              | Launch Mailshot Studio dashboard & AI designer   |
-| `npx cdk synth`            | Synthesize CloudFormation template               |
-| `npx cdk deploy`           | Deploy everything to AWS                         |
-| `pnpm --filter <name> dev` | React Email dev server for a sequence            |
+| Command                    | Purpose                                             |
+| -------------------------- | --------------------------------------------------- |
+| `pnpm build`               | Build all sequences and render HTML templates       |
+| `pnpm studio`              | Launch Mailshot Studio dashboard and AI designer    |
+| `pnpm synth`               | Synthesize the CloudFormation template using `.env` |
+| `pnpm cdk:deploy`          | Deploy the CDK stack to AWS using `.env`            |
+| `pnpm --filter <name> dev` | Start the React Email dev server for one sequence   |
 
 ## MCP tools
 
-If you ran `/setup-env` (or manually added the MCP server), Claude Code has access to subscriber management, engagement analytics, template preview, and system health tools. Ask things like:
+After you run `/setup-env` or register `@mailshot/mcp`, Claude Code can call 25 MCP tools for subscribers, engagement analytics, templates, sequences, broadcasts, and system health. Try prompts such as:
 
 - "List subscribers who signed up this week"
 - "What are the open rates for the welcome sequence?"
@@ -107,17 +139,17 @@ If you ran `/setup-env` (or manually added the MCP server), Claude Code has acce
 
 ## AWS resources
 
-Everything runs on your AWS account. The CDK stack creates:
+The CDK stack deploys all resources into your AWS account:
 
-- **DynamoDB** - subscriber profiles, execution tracking, engagement events
-- **Lambda** - send email, check conditions, handle bounces/unsubscribes, track engagement
-- **Step Functions** - orchestrates multi-step sequences
-- **EventBridge** - receives events from your app, routes to sequences
-- **S3** - stores rendered HTML templates
-- **SES** - sends emails, tracks opens/clicks
+- **DynamoDB.** Stores subscriber profiles, executions, send logs, broadcasts, counters, and engagement events.
+- **Lambda.** Runs handlers for sending email, checking conditions, handling bounces and unsubscribes, tracking engagement, managing tags, and running broadcasts.
+- **Step Functions.** Orchestrates multi-step email sequences.
+- **EventBridge.** Receives application events and routes them to sequences and handlers.
+- **S3.** Stores rendered HTML and optional plain-text templates.
+- **SES.** Sends emails and tracks opens, clicks, bounces, and complaints.
 
 ## Links
 
-- [mailshot documentation](https://github.com/mdwt/mailshot)
+- [Mailshot documentation](https://mailshot.dev/docs)
 - [LiquidJS reference](https://liquidjs.com/)
-- [React Email components](https://react.email/docs/components/html) (optional)
+- [React Email components](https://react.email/docs/components/html)

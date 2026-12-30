@@ -1,116 +1,126 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file guides Claude Code (`claude.ai/code`) when working in this repository.
 
-## Build & Development Commands
+## Build and development commands
 
 ```bash
 pnpm -r build              # Build all packages (shared must build first)
 pnpm -r test               # Run all tests (vitest)
-pnpm -r typecheck           # Typecheck all packages (includes test files)
-pnpm lint                  # ESLint all packages (flat config from root)
-pnpm lint:fix              # ESLint with auto-fix
-pnpm format                # Prettier format all files
-pnpm format:check          # Prettier check (CI)
+pnpm -r typecheck          # Typecheck all packages (includes test files)
+pnpm lint                  # Run ESLint across all packages (flat config from root)
+pnpm lint:fix              # Run ESLint with auto-fix
+pnpm format                # Format all files with Prettier
+pnpm format:check          # Check formatting with Prettier (CI)
 
-# Versioning & CI
-pnpm changeset             # Create a new changeset (interactive; AI should write .changeset/<name>.md directly)
-pnpm version-packages      # Apply changesets → bump versions + update CHANGELOGs (run automatically by release.yml)
-pnpm ci:publish            # Build + changeset publish (used by GitHub Actions OIDC Trusted Publishing)
-pnpm release               # Local full release (version-packages + build + publish)
+# Versioning and CI
+pnpm changeset             # Create a changeset interactively (AI agents should write .changeset/<name>.md directly)
+pnpm version-packages      # Apply changesets, bump versions, and update changelogs (run by release.yml)
+pnpm ci:publish            # Build and publish packages (used by GitHub Actions OIDC Trusted Publishing)
+pnpm release               # Run a full local release (version-packages, build, and publish)
 
-# Single package
+# Single package and local operations
 pnpm --filter @mailshot/handlers build
 pnpm --filter @mailshot/handlers test
 pnpm studio                               # Launch Mailshot Studio locally (Next.js dev server)
 AWS_PROFILE=<profile> pnpm synth          # Synthesize CloudFormation
-AWS_PROFILE=<profile> pnpm run deploy     # Deploy to AWS — must use `pnpm run deploy`, not `pnpm deploy` (pnpm intercepts `deploy` as a built-in workspace command and it fails with ERR_PNPM_NOTHING_TO_DEPLOY)
-
-# Templates
-pnpm --filter @mailshot/templates dev     # React Email dev server on :3001
-pnpm --filter @mailshot/templates render  # Render .tsx → .html in build/<sequenceId>/templates/
+AWS_PROFILE=<profile> pnpm run deploy     # Deploy to AWS (do not run pnpm deploy, which pnpm intercepts)
 ```
+
+Do not run bare `pnpm deploy`. pnpm intercepts `deploy` as a built-in workspace command and exits with `ERR_PNPM_NOTHING_TO_DEPLOY`. Always run `pnpm run deploy`.
 
 ## Architecture
 
-Serverless email sequencing framework on AWS. Product-agnostic: the framework defines contracts for event ingestion, subscriber management, template rendering, and sequence execution. Users provide their own sequences (Step Functions state machines), templates (React Email → HTML), and events.
+Mailshot is a product-agnostic serverless email sequencing framework on AWS. The framework defines contracts for event ingestion, subscriber management, template rendering, and sequence execution. Users provide their own Step Functions sequences, HTML templates, and application events.
 
-### Monorepo packages & apps (pnpm workspaces)
+### Monorepo packages and apps
 
-- **`packages/shared`** - Types and constants consumed by handlers, CDK, SDK, AI, and Studio. Must build first. Exports key helpers like `subscriberPK()`, `executionSK()`, `sentSK()` for DynamoDB key construction.
-- **`packages/handlers`** - Lambda functions + shared lib modules. All handlers read config from Lambda environment variables (via `lib/config.ts`).
-- **`packages/cdk`** - AWS CDK infrastructure. Config is loaded from a root `.env` file (see `.env.example`). All config values are passed as Lambda environment variables at deploy time. Entry point: `bin/app.ts`.
-- **`packages/sdk`** - Official `@mailshot/sdk` with three entry points: `@mailshot/sdk` (`Mailshot` runtime client for `emit`, `subscribe`, `tags`, `broadcast`), `@mailshot/sdk/plugin` (`definePlugin` webhook helper), and `@mailshot/sdk/admin` (`MailshotAdmin` control-plane client used as the single source of truth for DynamoDB, S3, SES, Step Functions, EventBridge, and Scheduler queries across Studio and MCP).
-- **`packages/email-components`** - `@mailshot/email-components`: React Email + `@json-render/react-email` component catalog, themes, and presets shared by Mailshot Studio's AI email designer and user templates.
-- **`packages/ai`** - `@mailshot/ai`: Ports & Adapters GenAI layer (`AiAdapterPort` + `AiAdapterRegistry`) for AI email generation and editing. Built-in adapters for `anthropic`, `bedrock` (AWS Bedrock), `openai`, `google` (Gemini), and `openai-compatible` (Ollama, LiteLLM, OpenRouter, etc.), configured via `AI_PROVIDER`, `AI_MODEL`, and provider env vars (`ANTHROPIC_API_KEY`, `AWS_BEDROCK_REGION`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `AI_BASE_URL`).
-- **`packages/mcp`** - MCP server (`@mailshot/mcp`) for interacting with the email system from Claude Code. Provides tools for subscriber management, engagement analytics, template preview, sequence inspection (`list_sequences` with `activeExecutionCount`, `list_sequence_subscribers` for "who is in sequence X"), system health, and skill sync (`sync_skills`). Spawned over stdio, uses local AWS credentials. Setup: `claude mcp add mailshot -e AWS_PROFILE=<profile> -- npx @mailshot/mcp` (reads config from `.env`).
-- **`packages/skills`** - `@mailshot/skills` is a content-only package that ships the canonical Claude Code `SKILL.md` files (`create-sequence`, `setup-env`, `validate-sequence`, `deploy`, `teardown`, `inspect-sequence`, `import-sequence`, `send-broadcast`) plus a tiny `mailshot-sync-skills` bin and an exported `syncSkills()` function. Scaffolded user projects depend on it and run the bin in their `postinstall` hook, so any `pnpm install` (including `pnpm update @mailshot/skills`) refreshes their `.claude/skills/`. The framework repo's root `.claude/skills/` is a symlink to `packages/skills/skills/` so contributors edit the same files end users receive — there is no separate "framework dev" copy. The bin overwrites unconditionally; git is the safety net for local edits.
-- **`packages/create`** - `create-mailshot` CLI that scaffolds new user projects. Run with `npx create-mailshot my-project`. Template files are embedded in the package. Imports `syncSkills()` from `@mailshot/skills` to drop the canonical skills into the new project at scaffold time and wires `@mailshot/studio`, `@mailshot/email-components`, and `@mailshot/sdk` into scaffolded projects.
-- **`apps/studio`** - `@mailshot/studio` (replaces the removed Wails `apps/desktop` app): Next.js web dashboard and visual AI Email Studio. Runs locally via `pnpm studio` (or `mailshot-studio` in scaffolded projects) using `.env` + local AWS credentials, and can also be deployed to Vercel for hosted team access. Uses `@mailshot/sdk/admin`, `@mailshot/email-components`, and `@mailshot/ai`.
-- **`apps/docs`** - Documentation site (`mailshot.dev`).
+All workspace packages live under pnpm workspaces.
+
+- **`packages/shared`.** Defines shared types and constants for handlers, CDK, SDK, AI, and Studio. Build this package first. It exports DynamoDB key helpers such as `subscriberPK()`, `executionSK()`, and `sentSK()`.
+- **`packages/handlers`.** Contains AWS Lambda handlers and shared runtime modules. Every handler reads configuration from Lambda environment variables through `lib/config.ts`.
+- **`packages/cdk`.** Defines the AWS CDK stack and constructs. Entry point `bin/app.ts` loads `.env` from the repository root and passes configuration into Lambda environment variables at deploy time.
+- **`packages/sdk`.** Ships `@mailshot/sdk` with three entry points. `@mailshot/sdk` exports the `Mailshot` runtime client (`emit`, `subscribe`, `tags`, `broadcast`). `@mailshot/sdk/plugin` exports `definePlugin`. `@mailshot/sdk/admin` exports `MailshotAdmin`, the shared control plane for DynamoDB, S3, SES, Step Functions, EventBridge, and EventBridge Scheduler across Studio and MCP.
+- **`packages/email-components`.** Ships the 56-block React Email and `@json-render/react-email` catalog across 9 categories, brand themes, and 6 starter presets shared by Mailshot Studio and user templates.
+- **`packages/ai`.** Implements a ports and adapters AI layer (`AiProviderAdapter` and `AiAdapterRegistry`) for email generation and editing. Built-in adapters support `anthropic`, `bedrock`, `openai`, `google`, and `openai-compatible` providers via `AI_PROVIDER`, `AI_MODEL`, and provider environment variables (`ANTHROPIC_API_KEY`, `AWS_BEDROCK_REGION`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `AI_BASE_URL`).
+- **`packages/mcp`.** Runs the 25-tool `@mailshot/mcp` stdio server using local AWS credentials and `.env`. It covers subscribers, suppression, engagement analytics, templates, sequences (`list_sequences`, `export_sequence`, `list_sequence_subscribers`), broadcasts, system health, and `sync_skills`. Register it with `claude mcp add mailshot -e AWS_PROFILE=<profile> -- npx @mailshot/mcp`.
+- **`packages/skills`.** Ships the 8 canonical Claude Code skills (`create-sequence`, `setup-env`, `validate-sequence`, `deploy`, `teardown`, `inspect-sequence`, `import-sequence`, `send-broadcast`), the `mailshot-sync-skills` binary, and `syncSkills()`. Scaffolded projects run `mailshot-sync-skills` in `postinstall`. Root `.claude/skills/` symlinks to `packages/skills/skills/` so contributors edit the exact files users receive. Syncing overwrites files unconditionally. Git protects local edits.
+- **`packages/create`.** Implements the `create-mailshot` CLI (`npx create-mailshot my-app`). It embeds template files, calls `syncSkills()` at creation time, and configures `@mailshot/studio`, `@mailshot/email-components`, and `@mailshot/sdk`.
+- **`apps/studio`.** Houses `@mailshot/studio`, the Next.js 16 dashboard and visual AI Email Design Studio. Run it locally with `pnpm studio` (or `mailshot-studio` in user projects) or deploy it to Vercel with `STUDIO_MODE=cloud`.
+- **`apps/docs`.** Hosts the documentation site at `mailshot.dev`.
 
 ### Data flow
 
-1. App backend publishes events to EventBridge custom bus
-2. EventBridge rules route to either Step Functions (sequences) or SendEmailFn directly (fire-and-forget)
-3. Step Functions state machines call SendEmailFn for register/send/complete actions
-4. SendEmailFn: reads subscriber from DynamoDB → pre-send checks → fetches template from S3 → renders with LiquidJS → sends via SES (using sender config from event payload) → writes send log
-5. SES bounce/complaint notifications → SNS → BounceHandlerFn → sets `suppressed`, stops **all** executions (transactional included), and adds the address to the SES account suppression list. `suppressed` is never bypassable
-6. SES engagement events (delivery, open, click, bounce, complaint) → SNS → EngagementHandlerFn → writes to EmailEvents table AND atomically `ADD`-increments denormalised counters on the main table at `PK = STATS#<sequenceId>, SK = COUNTERS` (best-effort; failures logged but never block event writes)
-7. Unsubscribe link → UnsubscribeFn (Lambda Function URL, no auth) → marks `unsubscribed` and stops the subscriber's **non-transactional** executions. It does **not** add the address to the SES suppression list and does **not** cancel in-flight transactional sequences (e.g. onboarding). Marketing opt-out is purely an app-level flag
-8. Tags: app invokes TagsFn (`${STACK_NAME}-tags`) directly via `Lambda.invoke()` with `{ email, action: "add" | "delete" | "merge", tags }`. `add`/`merge` union into the existing set, `delete` subtracts; only the delta touches the `TAG#` inverted index. All tag mutation logic lives in `lib/tags.ts`; `syncTags` (full replace, used by subscribe) is re-exported from `dynamo-client.ts`
-9. Broadcasts: MCP, Studio, or app invokes BroadcastFn directly via `Lambda.invoke()` → resolves subscribers by tags/attributes → writes broadcast record (`PK = BROADCAST`, `SK = <timestamp>#<broadcastId>`, with `audienceSize` = subscribers resolved at send time, **not** a delivery count) → fans out to SQS → SendEmailFn processes each message with an SQS `maxConcurrency` guard (`BROADCAST_MAX_CONCURRENCY`, default `10`) to stay within SES send quotas. Supports `dryRun: true` to preview audience count without sending. **Scheduled broadcasts** create one-time EventBridge Scheduler schedules (using the stack's `BroadcastSchedulerRoleArn` / `SCHEDULER_ROLE_ARN`) that invoke BroadcastFn at a future timestamp and can be listed or cancelled prior to firing. Live engagement counters (`deliveryCount`, `openCount`, `clickCount`, `bounceCount`, `complaintCount`) accumulate on a separate `STATS#<broadcastId>/COUNTERS` item via EngagementHandlerFn and are merged into `get_broadcast` / `list_broadcasts` responses automatically.
+1. Your application publishes events to the custom EventBridge bus.
+2. EventBridge rules route events to Step Functions for sequences, or directly to `SendEmailFn`, `SubscribeFn`, and `SequenceExitFn`.
+3. Step Functions state machines invoke `SendEmailFn` for `register`, `send`, and `complete` actions.
+4. `SendEmailFn` reads the subscriber from DynamoDB, runs pre-send checks, and fetches the template from S3. It then renders LiquidJS, sends through SES with the payload `sender`, and writes the send log.
+5. SES sends bounce and complaint notifications to SNS, which invokes `BounceHandlerFn`. `BounceHandlerFn` sets `suppressed` to `true`, stops all executions (including transactional ones), and adds the address to the SES account suppression list. No sequence can bypass `suppressed`.
+6. SES sends engagement events (delivery, open, click, bounce, complaint) to SNS, which invokes `EngagementHandlerFn`. `EngagementHandlerFn` writes to the Events table and atomically increments `PK = STATS#<sequenceId>`, `SK = COUNTERS` on the main table. Counter updates are best-effort and log failures without blocking event writes.
+7. An unsubscribe request hits `UnsubscribeFn` via its unauthenticated Lambda Function URL. `GET` renders a confirmation form. `POST` (including RFC 8058 one-click requests) sets `unsubscribed` to `true`, stops only non-transactional executions, writes an `unsubscribe` event to the Events table, and increments sequence counters. It does not add the address to the SES suppression list or cancel transactional sequences.
+8. For tags, your application invokes `TagsFn` (`${STACK_NAME}-tags`) directly via `Lambda.invoke()` with `{ email, action: "add" | "delete" | "merge", tags }`. `add` and `merge` union tags into the existing set, while `delete` subtracts them. Only the delta updates the `TAG#` inverted index, and all tag mutation logic lives in `lib/tags.ts`.
+9. For broadcasts, MCP, Studio, or your application invokes `BroadcastFn` directly via `Lambda.invoke()`. `BroadcastFn` filters subscribers by tags and attributes and writes a broadcast record (`PK = BROADCAST`, `SK = <timestamp>#<broadcastId>`). `audienceSize` records resolved subscribers rather than deliveries. `BroadcastFn` fans out messages to SQS, and `SendEmailFn` consumes them with `BROADCAST_MAX_CONCURRENCY` (default `10`). Pass `dryRun: true` to count the audience without sending.
+10. Scheduled broadcasts create one-time EventBridge Scheduler schedules using `BroadcastSchedulerRoleArn` (`SCHEDULER_ROLE_ARN`) to invoke `BroadcastFn` at a future UTC timestamp. You can list or cancel them before they fire. `EngagementHandlerFn` updates `STATS#<broadcastId>/COUNTERS`, which `get_broadcast` and `list_broadcasts` merge automatically.
 
 ### DynamoDB tables
 
-**Main table** (single-table design): Items keyed by `PK = SUB#<email>` (subscribers), `PK = EXEC#<sequenceId>` (sequence-side execution rows, inverted partner of `SUB#email/EXEC#seq` — written transactionally by `putExecution`), `PK = TAG#<tag>` (tag inverted index), `PK = BROADCAST` (broadcast records), or `PK = STATS#<sequenceId>` (engagement counters). Subscriber sort keys: `PROFILE`, `EXEC#<sequenceId>`, `SENT#<timestamp>`, `SUPPRESSION`. Sequence-side EXEC sort key: `SUB#<email>`. Tag SK: `SUB#<email>`. Broadcast SK: `<timestamp>#<broadcastId>`. Stats SK: `COUNTERS` (single item per sequence/broadcast, atomically updated via `UpdateItem ADD`). No GSIs — reverse lookups (e.g. "all subscribers in sequence X") are served by these inverted partner items. `putExecution` and `deleteExecution` always wrap the two EXEC rows in a `TransactWriteItemsCommand` so they cannot drift. Subscriber attributes (platform, country, gateway, etc.) are stored as **top-level columns** on the PROFILE item - not nested under an `attributes` map. System columns (`PK`, `SK`, `email`, `firstName`, `unsubscribed`, `suppressed`, `createdAt`, `updatedAt`) are fixed; everything else is a dynamic attribute. Use `extractAttributes(profile)` from `dynamo-client.ts` to separate custom attributes from system columns.
+**Main table (single-table design).** The main table uses no GSIs. Reverse lookups use inverted partner items.
 
-**Events table** (engagement tracking): `PK = SUB#<email>`, `SK = EVT#<timestamp>#<eventType>`. GSI `TemplateIndex` on `templateKey` + `SK` for cross-subscriber template queries. GSI `SequenceIndex` on `sequenceId` + `SK` for cross-subscriber sequence/broadcast queries. Optional TTL via `DATA_TTL_DAYS` env var (disabled by default).
+- `PK = SUB#<email>` stores subscriber items with sort keys `PROFILE`, `EXEC#<sequenceId>`, `SENT#<timestamp>`, and `SUPPRESSION`.
+- `PK = EXEC#<sequenceId>`, `SK = SUB#<email>` stores the inverted sequence execution row. `putExecution` and `deleteExecution` always wrap both `EXEC#` rows in `TransactWriteItemsCommand` so they cannot drift.
+- `PK = TAG#<tag>`, `SK = SUB#<email>` stores the tag inverted index.
+- `PK = BROADCAST`, `SK = <timestamp>#<broadcastId>` stores broadcast records.
+- `PK = STATS#<sequenceId>`, `SK = COUNTERS` stores atomic engagement counters updated with `UpdateItem ADD`.
+- `PK = CONFIG`, `SK = BRAND_THEME` stores the saved Studio brand theme.
+
+Subscriber attributes (such as `plan`, `country`, or `platform`) live as top-level columns on the `PROFILE` item, not inside a nested `attributes` map. System columns (`PK`, `SK`, `email`, `firstName`, `unsubscribed`, `suppressed`, `tags`, `createdAt`, `updatedAt`) are fixed. Call `extractAttributes(profile)` from `dynamo-client.ts` to separate dynamic attributes from system columns.
+
+**Events table (engagement tracking).** Items use `PK = SUB#<email>` and `SK = EVT#<timestamp>#<eventType>#<suffix>`. Two GSIs support cross-subscriber queries: `TemplateIndex` (`templateKey` + `SK`) and `SequenceIndex` (`sequenceId` + `SK`). Set `DATA_TTL_DAYS` to enable item expiration (disabled by default).
 
 ### Resource tags
 
-All resources in the stack are tagged automatically via `cdk.Tags.of(this)` in `MailshotStack`:
+`MailshotStack` tags every resource automatically through `cdk.Tags.of(this)`:
 
-- `application: mailshot` — identifies mailshot-created resources across the AWS account
-- `stack: <STACK_NAME>` — identifies which deployment owns the resource
+- `application: mailshot` identifies Mailshot resources across the AWS account.
+- `stack: <STACK_NAME>` identifies which stack owns the resource.
 
-These tags can be activated as **cost allocation tags** in AWS Billing to track per-stack costs in Cost Explorer.
+Activate both as cost allocation tags in AWS Billing to track per-stack costs in Cost Explorer.
 
-### CDK constructs (in `lib/constructs/`)
+### CDK constructs (`packages/cdk/lib/constructs/`)
 
-- **storage** - DynamoDB main table + events table + S3 template bucket + BucketDeployment
-- **lambdas** - Five NodejsFunction Lambdas with esbuild bundling (AWS SDK externalized). Config passed as environment variables
-- **ses-config** - SES configuration set + SNS topics for bounce/complaint and engagement events. Creates SES receipt rules for sequences with `captureReplies: true`
-- **state-machines** - Step Functions definitions (auto-discovered from sequences)
-- **event-bus** - Custom EventBridge bus + routing rules
+- **`storage`.** Creates the DynamoDB main table, Events table, S3 template bucket, and `BucketDeployment`.
+- **`lambdas`.** Bundles 9 core `NodejsFunction` Lambdas (`SendEmailFn`, `CheckConditionFn`, `UnsubscribeFn`, `BounceHandlerFn`, `EngagementHandlerFn`, `SequenceExitFn`, `SubscribeFn`, `TagsFn`, `BroadcastFn`). It also creates the broadcast SQS queue, dead-letter queue, `BroadcastSchedulerRole`, and 1 conditional `ReplyHandlerFn` when any sequence sets `captureReplies: true`. esbuild bundles handlers with AWS SDK v3 externalized.
+- **`ses-config`.** Creates the SES configuration set, SNS topics for bounces, complaints, and engagement events, and SES receipt rules for sequences with `captureReplies: true`.
+- **`state-machines`.** Auto-discovers sequence definitions and generates Step Functions state machines.
+- **`event-bus`.** Creates the custom EventBridge bus and routing rules.
 
-### Handler lib modules
+### Handler lib modules (`packages/handlers/src/lib/`)
 
-- **config** - Resolves all config from Lambda environment variables
-- **dynamo-client** - All DynamoDB operations (profile CRUD, execution tracking, send log, suppression). Exports `extractAttributes(profile)` to separate custom attributes from system columns
-- **template-renderer** - S3 fetch + LiquidJS render with 10min cache
-- **ses-sender** - SES v2 SendEmail with List-Unsubscribe headers and automatic HTML-to-plain-text fallback (`Text` MIME body generated from rendered HTML when not explicitly supplied) for improved deliverability. `templateKey` and `sequenceId` are sent as custom headers (`X-Template-Key`, `X-Sequence-Id`) for engagement tracking, and as SES EmailTags (with `/` replaced by `--` in tag values since SES doesn't allow `/` in tags)
-- **unsubscribe-token** - HMAC-SHA256 token generation/validation (90-day expiry)
-- **display-names** - Optional value→display name mappings loaded from S3
-- **execution-stopper** - Stops all Step Functions executions for a subscriber
+- **`config`.** Resolves runtime configuration from Lambda environment variables.
+- **`dynamo-client`.** Runs DynamoDB operations for profiles, executions, send logs, suppression, and counters. Exports `extractAttributes(profile)`.
+- **`template-renderer`.** Fetches templates from S3 with a 10-minute in-memory cache and renders them with LiquidJS.
+- **`ses-sender`.** Calls SES v2 `SendEmail` with optional `List-Unsubscribe` headers and automatic HTML-to-plain-text fallback. Sends `X-Template-Key` and `X-Sequence-Id` headers plus SES `EmailTags` (replacing `/` with `--` because SES rejects `/` in tag values).
+- **`unsubscribe-token`.** Generates and validates HMAC-SHA256 tokens using `UNSUBSCRIBE_SECRET` and `timingSafeEqual`. Tokens do not expire.
+- **`display-names`.** Loads optional value-to-display-name mappings from S3.
+- **`execution-stopper`.** Stops Step Functions executions for a subscriber (all executions on bounce or complaint, or only non-transactional executions on marketing unsubscribe).
 
 ### Per-sequence sender config
 
-Each sequence defines its own sender identity in `sequence.config.ts` via the `sender` field on `SequenceDefinition`:
+Every sequence defines its own `sender` object on `SequenceDefinition` inside `sequence.config.ts`. Mailshot has no project-level sender defaults.
 
-- `fromEmail` (required) - the SES-verified address to send from
-- `fromName` (required) - display name in the "From" field
-- `replyToEmail` (optional) - Reply-To header address
-- `captureReplies` (optional) - when `true`, CDK creates an SES receipt rule for `replyToEmail` to capture inbound replies via SNS → ReplyHandlerFn. Use for SES-managed inboxes (e.g., cold outreach). Leave unset when reply-to is a normal email address
-- `forwardRepliesTo` (optional) - when set alongside `captureReplies`, forwards captured replies to this email address via SES. The `From:` header is rewritten to the verified `replyToEmail` with `Reply-To:` set to the original sender, so you can reply directly back
-- `listUnsubscribe` (optional, default: `true`) - when `false`, omits `List-Unsubscribe` and `List-Unsubscribe-Post` headers. Use for cold outreach where these headers signal bulk mail to Gmail. The `unsubscribeUrl` template variable is still available for in-body links
-- `transactional` (optional, default: `false`, on `SequenceDefinition` not `sender`) - when `true`, all sends in the sequence — including event-triggered (`events`) fire-and-forget emails — bypass the `unsubscribed` pre-send guard and omit `List-Unsubscribe` headers, so onboarding/receipts reach subscribers who opted out of marketing. The `suppressed` flag (bounces/complaints) is **never** bypassed. The flag is sequence-wide (no per-step override). Baked into the Step Functions `register`/`send`/`fire_and_forget` payloads at deploy time and persisted on the execution row.
+- `fromEmail` (required). The SES-verified email address to send from.
+- `fromName` (required). The display name shown in the `From` header.
+- `replyToEmail` (optional). The `Reply-To` header address.
+- `captureReplies` (optional). When `true`, CDK creates an SES receipt rule for `replyToEmail` that sends inbound replies through SNS to `ReplyHandlerFn`. Use this only for SES-managed inboxes.
+- `forwardRepliesTo` (optional). When set with `captureReplies`, forwards captured replies via SES. The handler rewrites `From` to the verified `replyToEmail` and sets `Reply-To` to the original sender.
+- `listUnsubscribe` (optional, default `true`). When `false`, omits `List-Unsubscribe` and `List-Unsubscribe-Post` headers. The `unsubscribeUrl` Liquid variable remains available for in-body links.
+- `transactional` (optional, default `false`, defined on `SequenceDefinition` rather than `sender`). When `true`, all sends in the sequence (including `events` fire-and-forget emails) bypass the `unsubscribed` guard and omit `List-Unsubscribe` headers. The `suppressed` flag still blocks sends. CDK bakes this flag into Step Functions payloads at deploy time and persists it on execution rows.
 
-Sender config is baked into Step Functions payloads at deploy time (static, not dynamic). The SendEmailFn reads `sender` from the event payload, not from environment variables. There are no project-level sender defaults — every sequence must define its own.
+CDK bakes `sender` into Step Functions payloads at deploy time. `SendEmailFn` reads `sender` from the event payload, never from environment variables.
 
 ### A/B testing
 
-Send steps support `variants` for A/B testing. Instead of a single `templateKey`/`subject`, provide an array of variants:
+Send steps accept `variants` instead of a single `templateKey` and `subject`:
 
 ```typescript
 {
@@ -122,40 +132,32 @@ Send steps support `variants` for A/B testing. Instead of a single `templateKey`
 }
 ```
 
-Variant assignment is deterministic — `SHA-256(email + sequenceId)` picks the same variant for a subscriber across all steps in a sequence. Each variant uses a distinct `templateKey`, so engagement stats (opens, clicks, bounces) are automatically tracked per variant via the existing `TemplateIndex` GSI on the Events table.
+Variant assignment is deterministic. `SHA-256(email:sequenceId)` selects the same variant for a subscriber across every step in a sequence. Because each variant has its own `templateKey`, `TemplateIndex` tracks opens, clicks, and bounces per variant automatically.
 
-## Key Conventions
+## Key conventions
 
-- All packages use CommonJS (`"type": "commonjs"`) with `Node16` module resolution
-- TypeScript strict mode, target ES2022, Node 22 runtime
-- Imports between workspace packages use `@mailshot/<pkg>` with `.js` extensions
-- CDK uses `NodejsFunction` - handlers are bundled with esbuild at deploy time, AWS SDK is externalized
-- Pre-send check failures (unsubscribed, suppressed, rate-limited) return `{ sent: false }` - they don't throw. Sequences continue, emails are skipped.
-- The `unsubscribed` and `suppressed` flags on subscriber profiles are never overwritten by upsert - only their respective handlers can set them to `true`
-- Subscriber attributes are top-level DynamoDB columns, not nested under an `attributes` map. The `Subscriber` type (event input) still has `attributes?: Record<string, unknown>` - these are flattened to top-level columns on write, with system keys filtered out
-- `AWS_PROFILE` is set in `.env` and must be passed to CDK commands and the MCP server. The MCP server reads `.env` automatically for table/bucket names
-- The MCP server derives `broadcastFnName` as `${STACK_NAME}-broadcast` automatically — no separate env var needed
-- SES EmailTags don't allow `/` in values - `templateKey` is stored with `/` replaced by `--` in tags only. Headers and DynamoDB use the original key with `/`
-- Commits must follow [Conventional Commits](https://www.conventionalcommits.org/) format (enforced by commitlint). Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`
+- All packages under `packages/` compile to CommonJS (`"type": "commonjs"`) with `Node16` module resolution, except `@mailshot/ai`, which compiles to ESM (`"type": "module"`).
+- TypeScript uses strict mode, target `ES2022`, and Node.js 22 runtime.
+- Imports between workspace packages use `@mailshot/<pkg>` with `.js` extensions.
+- CDK uses `NodejsFunction` with esbuild bundling at deploy time and AWS SDK v3 externalized.
+- Pre-send check failures (`"unsubscribed"` or `"suppressed"`) return `{ sent: false, reason }` without throwing. Sequences continue and skip the email.
+- Profile upserts never overwrite `unsubscribed` or `suppressed`. Only their dedicated handlers or explicit admin actions change those flags.
+- Subscriber attributes live as top-level DynamoDB columns. Event inputs still pass `attributes?: Record<string, unknown>`, which DynamoDB writes flatten while filtering out system keys.
+- Set `AWS_PROFILE` in `.env` and pass it to CDK commands and the MCP server. The MCP server reads `.env` for table and bucket names and derives `broadcastFnName` as `${STACK_NAME}-broadcast`.
+- SES `EmailTags` reject `/` characters. Only tags replace `/` with `--`. Headers and DynamoDB keep the original `templateKey`.
+- Commit messages must follow [Conventional Commits](https://www.conventionalcommits.org/), enforced by commitlint. Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, and `revert`.
 
-## Versioning & Change Management
+## Versioning and change management
 
-This project uses [Changesets](https://github.com/changesets/changesets) for version management and automated changelog generation. Core packages (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`) are **linked** - they always version together. All packages are published to npm as public packages.
+This repository uses [Changesets](https://github.com/changesets/changesets) for versioning and changelogs. Core packages (`@mailshot/shared`, `@mailshot/handlers`, `@mailshot/cdk`, `@mailshot/mcp`, `@mailshot/sdk`, `@mailshot/email-components`, `@mailshot/ai`, `@mailshot/studio`, `@mailshot/skills`, `create-mailshot`) are linked and always version together. All publishable packages are public on npm.
 
 ### When to create a changeset
 
-Create a changeset for any code change that affects package behavior - features, fixes, refactors, breaking changes. Skip changesets for docs-only, CI, or tooling changes that don't affect package code.
+Create a changeset for any change that affects publishable package behavior, including features, bug fixes, refactors, and breaking changes. Skip changesets for docs-only, CI, or tooling changes that do not alter package code.
 
-### How to create a changeset (non-interactive, for AI use)
+### Create a changeset without interactive prompts
 
-The `pnpm changeset` command is interactive and cannot be used by AI. Instead, write a changeset file directly to `.changeset/`:
-
-```bash
-# File: .changeset/<descriptive-kebab-name>.md
-# Example: .changeset/add-rate-limit-headers.md
-```
-
-**File format:**
+`pnpm changeset` is interactive and cannot be run by AI agents. Write a Markdown file directly under `.changeset/<descriptive-kebab-name>.md`:
 
 ```markdown
 ---
@@ -166,54 +168,51 @@ The `pnpm changeset` command is interactive and cannot be used by AI. Instead, w
 Add rate limit headers to SES sender responses
 ```
 
-**Rules for the YAML frontmatter:**
+Follow these rules for the YAML frontmatter:
 
-- List every package that was changed (by its `name` from `package.json`)
-- Bump type per package: `patch` (bug fixes), `minor` (new features, non-breaking), `major` (breaking changes)
-- Linked packages (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`) will all get the highest bump among them
-- The `@mailshot/tools` package is ignored by changesets
+- List every changed package by its `name` field in `package.json`.
+- Choose `patch` for bug fixes, `minor` for backward-compatible features, or `major` for breaking changes.
+- Linked packages all receive the highest bump among the listed packages.
+- Changesets ignores `@mailshot/tools`.
 
-**Rules for the summary (below the `---`):**
+Follow these rules for the summary below the second `---`:
 
-- One concise line describing the change from a user/consumer perspective
-- Use imperative mood ("Add...", "Fix...", "Remove...")
-- This text appears verbatim in the CHANGELOG.md
+- Write one concise line describing the change for package users.
+- Use imperative mood ("Add...", "Fix...", "Remove...").
+- Changesets copies this text verbatim into `CHANGELOG.md`.
 
 ### Bump type guide
 
-| Change type                                                 | Bump    | Examples                                           |
-| ----------------------------------------------------------- | ------- | -------------------------------------------------- |
-| Bug fix, typo, minor correction                             | `patch` | Fix SES tag encoding, fix DynamoDB key format      |
-| New feature, new handler, new config option                 | `minor` | Add engagement tracking, add display name mappings |
-| Breaking API/type change, removed feature, schema migration | `major` | Change Subscriber type shape, rename env var keys  |
+| Change type                                                | Bump    | Examples                                           |
+| ---------------------------------------------------------- | ------- | -------------------------------------------------- |
+| Bug fix, typo, minor correction                            | `patch` | Fix SES tag encoding, fix DynamoDB key format      |
+| New feature, new handler, new config option                | `minor` | Add engagement tracking, add display name mappings |
+| Breaking API or type change, removed feature, schema break | `major` | Change `Subscriber` shape, rename env var keys     |
 
-### Automated Releases (GitHub Actions + npm Trusted Publishing / OIDC)
+### Automated releases with GitHub Actions and npm OIDC Trusted Publishing
 
-Releases are fully automated via `.github/workflows/release.yml` using **Changesets** and **npm Trusted Publishing (OIDC)** — no static `NPM_TOKEN` secret is used or required.
+`.github/workflows/release.yml` automates releases using Changesets and npm OIDC Trusted Publishing. No static `NPM_TOKEN` secret exists.
 
-- **CI (`.github/workflows/ci.yml`):** Runs `pnpm build`, `pnpm test`, and `pnpm lint` on every PR and push to `main`. Always build before testing (`packages/shared/dist` must exist before downstream tests run).
-- **Release (`.github/workflows/release.yml`):** Runs on push to `main` (and manually via `workflow_dispatch`) with `id-token: write`, Node 24 / npm >= 11.5.1, and `NPM_CONFIG_PROVENANCE=true`:
-  1. **When `.changeset/*.md` files exist on `main`:** `changesets/action` does **not** publish. It runs `pnpm version-packages` (consuming `.changeset/*.md`, bumping linked versions in `package.json`, and updating per-package `CHANGELOG.md` files via `@changesets/changelog-github`) and opens or updates a single **`chore: version packages`** Release PR.
-  2. **When the Release PR is merged (no `.changeset/*.md` files left):** `changesets/action` runs `pnpm ci:publish` (`pnpm -r build && changeset publish`), publishing every package whose version is not yet on npm via OIDC Trusted Publishing with cryptographic provenance, pushing git tags (`<pkg>@<version>`), and creating GitHub Releases.
-  3. **When commits without changesets land on `main`:** `changeset publish` sees all versions are already published on npm and exits cleanly as a no-op.
-- **Website (`apps/docs` → `mailshot.dev`):** Auto-deploys on Vercel (`mailshot-docs`) on every push to `main`. Always keep `pnpm-lock.yaml` synced with `package.json` (Vercel runs `pnpm install --frozen-lockfile`).
+- **CI (`.github/workflows/ci.yml`).** Runs `pnpm build`, `pnpm test`, and `pnpm lint` on every pull request and push to `main`. Build before running tests so `packages/shared/dist` exists for downstream packages.
+- **Release (`.github/workflows/release.yml`).** Runs on pushes to `main` and manual `workflow_dispatch` with `id-token: write`, Node.js 24, npm 11.5.1 or newer, and `NPM_CONFIG_PROVENANCE=true`.
+  1. When `.changeset/*.md` files exist on `main`, `changesets/action` does not publish. It runs `pnpm version-packages` to consume changesets, bump linked versions, update `CHANGELOG.md` files via `@changesets/changelog-github`, and open or update the `chore: version packages` Release PR.
+  2. When you merge the Release PR and no `.changeset/*.md` files remain, `changesets/action` runs `pnpm ci:publish` (`pnpm -r build && changeset publish`). It publishes unpublished versions via OIDC Trusted Publishing with cryptographic provenance, pushes `<pkg>@<version>` git tags, and creates GitHub Releases.
+  3. When commits without changesets land on `main`, `changeset publish` detects that all versions exist on npm and exits cleanly as a no-op.
+- **Website (`apps/docs`, `mailshot.dev`).** Vercel (`mailshot-docs`) deploys `apps/docs` on every push to `main`. Keep `pnpm-lock.yaml` in sync with `package.json` because Vercel runs `pnpm install --frozen-lockfile`.
 
-### Rules for AI Agents Making Changes
+### Rules for AI agents
 
-1. **Always add a `.changeset/<kebab-name>.md` file** in your feature/fix PR whenever you change code inside any publishable package (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`).
-2. **Do NOT manually bump versions or run `pnpm version-packages` on feature branches.** Merge your PR with the `.changeset/*.md` file into `main` and let `.github/workflows/release.yml` open/update the `chore: version packages` Release PR automatically.
-3. **Always run `pnpm build && pnpm test && pnpm lint`** before opening or merging a PR.
-4. **Never add `registry-url` to `actions/setup-node` or `NPM_TOKEN` to `release.yml`** — both override npm's native OIDC Trusted Publishing handshake.
-5. **Never put `"latest"` in published package `dependencies`** — always pin `^x.y.z` semver ranges and keep `pnpm-lock.yaml` in sync.
+1. Add a `.changeset/<kebab-name>.md` file in every PR that modifies publishable package code (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`).
+2. Never bump versions manually or run `pnpm version-packages` on feature branches. Merge the PR containing `.changeset/*.md` into `main` so `.github/workflows/release.yml` updates the Release PR automatically.
+3. Run `pnpm build && pnpm test && pnpm lint` before opening or merging a PR.
+4. Never add `registry-url` to `actions/setup-node` or `NPM_TOKEN` to `release.yml`. Both override npm's OIDC Trusted Publishing handshake.
+5. Never use `"latest"` in published package `dependencies`. Pin `^x.y.z` semver ranges and keep `pnpm-lock.yaml` in sync.
 
-### Adding a Brand-New Publishable Package (One-Time Bootstrap)
+### Add a new publishable package
 
-npm requires a package to exist on the registry at least once before a Trusted Publisher can be bound to it. Whenever adding a **new** publishable package to the monorepo:
+npm requires a package to exist on the registry at least once before you can bind a Trusted Publisher to it. Follow these steps when adding a new publishable package:
 
-1. In its `package.json`, set:
-   - `"publishConfig": { "access": "public" }` (and omit `"private": true`)
-   - `"repository": { "type": "git", "url": "https://github.com/mdwt/mailshot.git", "directory": "<pkg-dir>" }` (required for npm provenance)
-   - Explicit `"files"` array covering only built runtime artifacts
+1. Configure `package.json` with `"publishConfig": { "access": "public" }` and omit `"private": true`. Add `"repository"` with `"type": "git"`, `"url": "https://github.com/mdwt/mailshot.git"`, and `"directory": "<pkg-dir>"` for npm provenance, plus an explicit `"files"` array listing only built artifacts.
 2. Add the package name to the `linked` array in `.changeset/config.json`.
-3. Perform a **one-time manual initial publish** from a logged-in machine (`npm login --registry=https://registry.npmjs.org/` then `pnpm --filter <pkg> publish --access public --no-git-checks --registry=https://registry.npmjs.org/`).
-4. On `npmjs.com/package/<pkg>/access` → **Trusted Publisher** → **GitHub Actions**, bind owner `mdwt`, repo `mailshot`, workflow `release.yml` (environment blank). All subsequent releases will publish automatically via OIDC.
+3. Publish version 1 once from a logged-in machine by running `npm login --registry=https://registry.npmjs.org/` and then `pnpm --filter <pkg> publish --access public --no-git-checks --registry=https://registry.npmjs.org/`.
+4. Open `npmjs.com/package/<pkg>/access`, select **Trusted Publisher**, and select **GitHub Actions**. Bind owner `mdwt`, repository `mailshot`, workflow `release.yml`, and leave environment blank. All future releases publish automatically through OIDC.

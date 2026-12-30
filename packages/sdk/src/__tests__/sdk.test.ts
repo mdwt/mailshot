@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { Mailshot } from "../index.js";
+import { definePlugin } from "../plugin.js";
 import { encodeCursor, decodeCursor, DEFAULT_BRAND_THEME } from "../admin/index.js";
 
 const { sendEbMock, sendLambdaMock } = vi.hoisted(() => ({
@@ -110,5 +112,40 @@ describe("admin pagination cursors", () => {
 
   it("uses updated neutral default brand accent color", () => {
     expect(DEFAULT_BRAND_THEME.accentColor).toBe("#18181b");
+  });
+});
+
+describe("definePlugin structured error logging", () => {
+  it("writes structured JSON to stderr when plugin handler throws", async () => {
+    const prevEnv = { ...process.env };
+    process.env.MAILSHOT_PLUGIN_ID = "stripe-webhook";
+    process.env.MAILSHOT_EVENT_BUS_NAME = "mailshot-bus";
+    process.env.MAILSHOT_TAGS_FN_NAME = "mailshot-tags";
+    process.env.MAILSHOT_BROADCAST_FN_NAME = "mailshot-broadcast";
+
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const handler = definePlugin(async () => {
+        throw new Error("boom");
+      });
+      const res = await handler({
+        rawPath: "/webhook",
+        headers: {},
+        requestContext: { http: { method: "POST" } },
+      } as unknown as APIGatewayProxyEventV2);
+
+      expect(res).toMatchObject({ statusCode: 500 });
+      expect(stderrSpy).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(stderrSpy.mock.calls[0][0]));
+      expect(logged).toMatchObject({
+        level: "error",
+        source: "mailshot-plugin",
+        pluginId: "stripe-webhook",
+        error: "boom",
+      });
+    } finally {
+      stderrSpy.mockRestore();
+      process.env = prevEnv;
+    }
   });
 });

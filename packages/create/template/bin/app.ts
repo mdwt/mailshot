@@ -3,21 +3,17 @@ import "source-map-support/register";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as cdk from "aws-cdk-lib";
-import type { MailshotConfig } from "@mailshot/shared";
+import { parseEnvContent, parsePositiveInt, type MailshotConfig } from "@mailshot/shared";
 import { MailshotStack } from "@mailshot/cdk";
 import { loadSequenceConfigs } from "@mailshot/cdk/load-sequences";
 
-// Load .env from project root
 const envPath = path.join(__dirname, "../.env");
 if (fs.existsSync(envPath)) {
-  for (const line of fs.readFileSync(envPath, "utf-8").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const idx = trimmed.indexOf("=");
-    if (idx === -1) continue;
-    const key = trimmed.slice(0, idx);
-    const value = trimmed.slice(idx + 1);
-    if (!(key in process.env)) process.env[key] = value;
+  const parsed = parseEnvContent(fs.readFileSync(envPath, "utf-8"));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!(key in process.env)) {
+      process.env[key] = value;
+    }
   }
 }
 
@@ -38,6 +34,8 @@ const config: MailshotConfig = {
   sesConfigSetName: required("SES_CONFIG_SET_NAME"),
   snsTopicName: required("SNS_TOPIC_NAME"),
   unsubscribeSecret: required("UNSUBSCRIBE_SECRET"),
+  dataTtlDays: parsePositiveInt(process.env.DATA_TTL_DAYS),
+  broadcastMaxConcurrency: parsePositiveInt(process.env.BROADCAST_MAX_CONCURRENCY),
 };
 
 const definitions = loadSequenceConfigs();

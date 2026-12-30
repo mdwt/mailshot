@@ -62,6 +62,10 @@ function stepShortLabel(step: SequenceStep): string {
       return `If ${step.field || step.templateKey || step.check}`;
     case "choice":
       return `Choice (${step.branches.length})`;
+    default: {
+      const _exhaustive: never = step;
+      return _exhaustive;
+    }
   }
 }
 
@@ -206,7 +210,6 @@ function TriggerSenderInspector({
         <h2 className="text-sm font-semibold text-content-primary">Trigger & sender</h2>
       </div>
 
-      {/* Trigger */}
       <fieldset disabled={readOnly} className="flex flex-col gap-3">
         <legend className="text-sm font-medium text-content-primary">Trigger</legend>
 
@@ -282,7 +285,6 @@ function TriggerSenderInspector({
         </div>
       </fieldset>
 
-      {/* Sender */}
       <fieldset disabled={readOnly} className="flex flex-col gap-3 pt-4 hairline-t">
         <legend className="text-sm font-medium text-content-primary">Sender & compliance</legend>
 
@@ -407,7 +409,6 @@ function TriggerSenderInspector({
         )}
       </fieldset>
 
-      {/* Fire-and-forget event emails */}
       <div className="flex flex-col gap-3 pt-4 hairline-t">
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-medium text-content-primary">
@@ -494,7 +495,6 @@ function TriggerSenderInspector({
         ))}
       </div>
 
-      {/* Exit events */}
       <div className="flex flex-col gap-3 pt-4 hairline-t">
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-medium text-content-primary">
@@ -846,16 +846,40 @@ function ConditionStepInspector({
           value={step.check}
           onValueChange={(value) => {
             const check = value as ConditionStep["check"];
-            onUpdate({
-              ...step,
-              check,
-              field: check === "has_been_sent" ? undefined : (step.field ?? "plan"),
-              value: check === "subscriber_field_equals" ? (step.value ?? "pro") : undefined,
-              templateKey:
-                check === "has_been_sent"
-                  ? (step.templateKey ?? `${sequenceId}/welcome`)
-                  : undefined,
-            });
+            const base = {
+              type: "condition" as const,
+              then: step.then,
+              ...(step.else ? { else: step.else } : {}),
+            };
+            switch (check) {
+              case "subscriber_field_exists":
+                onUpdate({
+                  ...base,
+                  check,
+                  field: step.check !== "has_been_sent" ? step.field : "plan",
+                });
+                break;
+              case "subscriber_field_equals":
+                onUpdate({
+                  ...base,
+                  check,
+                  field: step.check !== "has_been_sent" ? step.field : "plan",
+                  value: step.check === "subscriber_field_equals" ? step.value : "pro",
+                });
+                break;
+              case "has_been_sent":
+                onUpdate({
+                  ...base,
+                  check,
+                  templateKey:
+                    step.check === "has_been_sent" ? step.templateKey : `${sequenceId}/welcome`,
+                });
+                break;
+              default: {
+                const _exhaustive: never = check;
+                return _exhaustive;
+              }
+            }
           }}
         >
           <SelectTrigger id="condition-check">

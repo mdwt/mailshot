@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { DEFAULT_EMAIL_THEME, resolveEmailTheme } from "@mailshot/email-components";
 import type { EmailBrandTheme } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { errorJson } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -121,14 +122,6 @@ export async function PUT(request: Request) {
       awsConfigured: true,
     });
   } catch (err) {
-    const friendly = toFriendlyError(err, "save your brand kit");
-    return NextResponse.json(
-      {
-        title: friendly.title,
-        error: friendly.message,
-        action: friendly.action,
-      },
-      { status: 500 },
-    );
+    return errorJson(err, "save your brand kit", 500);
   }
 }

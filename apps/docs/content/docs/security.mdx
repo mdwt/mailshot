@@ -1,106 +1,142 @@
 ---
 title: Security
-description: Data protection in DynamoDB, encryption options, IAM least-privilege roles, secrets management, and compliance guidance for handling subscriber data.
+description: Data encryption in DynamoDB and S3, Lambda IAM permissions, unsubscribe secrets, backups, network isolation, and GDPR deletion.
 ---
 
 ## Data at rest
 
-All subscriber data (emails, names, custom attributes) is stored in clear text in DynamoDB. This is appropriate for most use cases because DynamoDB encrypts all data at rest by default using AWS-owned keys.
+Mailshot stores subscriber fields (email, first name, and custom attributes) in DynamoDB. DynamoDB encrypts all table data at rest by default using AWS-owned keys.
 
 ### Encryption options
 
-| Option                           | How                                                                                                                                          | When to use                                                                                 |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| **AWS-owned key** (default)      | Automatic. No configuration needed.                                                                                                          | Most deployments. No compliance requirement for key control.                                |
-| **AWS-managed key** (KMS)        | Set `encryption: dynamodb.TableEncryption.AWS_MANAGED` in the storage construct.                                                             | When you need CloudTrail audit logs for key usage.                                          |
-| **Customer-managed key** (CMK)   | Create a KMS key and pass it to the table.                                                                                                   | When you need key rotation control, cross-account access policies, or per-tenant isolation. |
-| **Application-level encryption** | Encrypt fields before writing using the [AWS Database Encryption SDK](https://docs.aws.amazon.com/database-encryption-sdk/latest/devguide/). | PCI-DSS, HIPAA, or when clear text PII is not acceptable even at the storage layer.         |
+| Option                       | How to configure                                                                                                                            | When to use                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| AWS-owned key (default)      | Automatic, no configuration required.                                                                                                       | Standard deployments without key-management compliance rules.                         |
+| AWS-managed key (KMS)        | Set `encryption: dynamodb.TableEncryption.AWS_MANAGED` in `StorageConstruct`.                                                               | Deployments that need CloudTrail audit logs for KMS key usage.                        |
+| Customer-managed key (CMK)   | Create a KMS key and pass it to both DynamoDB tables in `StorageConstruct`.                                                                 | Deployments needing custom key rotation, cross-account policies, or tenant isolation. |
+| Application-level encryption | Encrypt fields before writing with the [AWS Database Encryption SDK](https://docs.aws.amazon.com/database-encryption-sdk/latest/devguide/). | PCI-DSS, HIPAA, or policies forbidding plaintext PII at the storage layer.            |
 
 ### S3 templates
 
-The template bucket uses SSE-S3 (AWS-managed server-side encryption) with all public access blocked. Templates contain HTML with Liquid placeholders - no subscriber PII.
+`StorageConstruct` creates the template bucket with `S3_MANAGED` server-side encryption (SSE-S3) and `BlockPublicAccess.BLOCK_ALL`. Template files store HTML and text with LiquidJS placeholders and contain no subscriber PII.
 
 ### Data in transit
 
-All AWS SDK calls use HTTPS by default. No additional configuration needed.
+All AWS SDK calls use HTTPS by default.
+
+## Secrets management and unsubscribe tokens
+
+`UNSUBSCRIBE_SECRET` signs and verifies HMAC-SHA256 unsubscribe tokens. You generate a 32-byte random hex string (`openssl rand -hex 32`) in `.env`, and CDK passes it to `SendEmailFn` and `UnsubscribeFn` as a Lambda environment variable. AWS SSM Parameter Store is not used by default.
+
+Key token properties:
+
+- Signatures are verified with constant-time comparison (`crypto.timingSafeEqual`).
+- Unsubscribe tokens do not expire, so links inside old emails and RFC 8058 `List-Unsubscribe-Post` headers keep working indefinitely.
+- `GET` requests to the Function URL render a confirmation form rather than mutating state, preventing email link scanners from unsubscribing recipients automatically. Only `POST` requests execute the unsubscribe.
+- `UnsubscribeFn` returns strict security headers (`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and a restrictive `Content-Security-Policy`).
 
 ## IAM permissions
 
-Every Lambda function follows least-privilege - each gets only the actions and resources it needs. No function has `dynamodb:*` or `s3:*`.
+Every Lambda function receives scoped permissions for its specific role. No function receives `dynamodb:*` or `s3:*`.
 
 ### SendEmailFn
 
-| Action                                               | Resource                                                          |
-| ---------------------------------------------------- | ----------------------------------------------------------------- |
-| `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `Query` | Main table                                                        |
-| `s3:GetObject`                                       | Template bucket                                                   |
-| `ses:SendEmail`                                      | SES identity ARNs and configuration set                           |
-| `states:StopExecution`                               | All execution ARNs (required - execution ARNs contain random IDs) |
-| `states:DescribeStateMachine`, `ListExecutions`      | Sequence state machine ARNs                                       |
-| `states:DescribeExecution`, `GetExecutionHistory`    | Execution ARNs under sequence state machines                      |
+| Action                                                   | Resource                                                    |
+| -------------------------------------------------------- | ----------------------------------------------------------- |
+| DynamoDB read and write (`grantReadWriteData`)           | Main table                                                  |
+| S3 read (`grantRead`)                                    | Template bucket                                             |
+| `ses:SendEmail`                                          | Account SES identities and configured SES configuration set |
+| `states:StopExecution`                                   | Sequence execution ARNs                                     |
+| `states:DescribeStateMachine`, `states:ListExecutions`   | Sequence state machine ARNs                                 |
+| `states:DescribeExecution`, `states:GetExecutionHistory` | Execution ARNs under sequence state machines                |
 
 ### CheckConditionFn
 
-| Action                      | Resource               |
-| --------------------------- | ---------------------- |
-| `dynamodb:GetItem`, `Query` | Main table (read-only) |
+| Action                          | Resource   |
+| ------------------------------- | ---------- |
+| DynamoDB read (`grantReadData`) | Main table |
 
 ### UnsubscribeFn
 
-| Action                                      | Resource                                                  |
-| ------------------------------------------- | --------------------------------------------------------- |
-| `dynamodb:GetItem`, `PutItem`, `UpdateItem` | Main table                                                |
-| `ses:PutSuppressedDestination`              | `*` (SES API does not support resource-level permissions) |
-| `states:StopExecution`                      | All execution ARNs                                        |
+| Action                                         | Resource                |
+| ---------------------------------------------- | ----------------------- |
+| DynamoDB read and write (`grantReadWriteData`) | Main table              |
+| DynamoDB write (`grantWriteData`)              | Events table            |
+| `states:StopExecution`                         | Sequence execution ARNs |
+
+`UnsubscribeFn` marks the subscriber unsubscribed in DynamoDB, stops active non-transactional executions, writes an `unsubscribe` event to the events table, and increments `unsubscribeCount`. It does not call the SES account-level suppression API.
 
 ### BounceHandlerFn
 
-| Action                                               | Resource                                                  |
-| ---------------------------------------------------- | --------------------------------------------------------- |
-| `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `Query` | Main table                                                |
-| `ses:PutSuppressedDestination`                       | `*` (SES API does not support resource-level permissions) |
-| `states:StopExecution`                               | All execution ARNs                                        |
+| Action                                         | Resource                                                    |
+| ---------------------------------------------- | ----------------------------------------------------------- |
+| DynamoDB read and write (`grantReadWriteData`) | Main table                                                  |
+| `ses:PutSuppressedDestination`                 | `*` (SES does not support resource-level ARNs for this API) |
+| `states:StopExecution`                         | Sequence execution ARNs                                     |
 
 ### EngagementHandlerFn
 
-| Action             | Resource                       |
-| ------------------ | ------------------------------ |
-| `dynamodb:PutItem` | Events table only (write-only) |
+| Action                            | Resource                                   |
+| --------------------------------- | ------------------------------------------ |
+| DynamoDB write (`grantWriteData`) | Events table                               |
+| DynamoDB write (`grantWriteData`) | Main table (for `STATS#<sequenceId>` rows) |
+
+### SequenceExitFn, SubscribeFn, TagsFn, and BroadcastFn
+
+- `SequenceExitFn` gets read and write access on the main table plus `states:StopExecution`.
+- `SubscribeFn` and `TagsFn` get read and write access on the main table.
+- `BroadcastFn` gets read and write access on the main table plus `sqs:SendMessage` on `BroadcastSendQueue`.
+- `BroadcastSchedulerRole` (assumed by `scheduler.amazonaws.com`) gets `lambda:InvokeFunction` on `BroadcastFn` only.
+
+### ReplyHandlerFn (conditional)
+
+Provisioned only when at least one sequence sets `sender.captureReplies: true`:
+
+| Action                              | Resource                                                     |
+| ----------------------------------- | ------------------------------------------------------------ |
+| DynamoDB read and write             | Main table (profile, send log lookup, reply counter)         |
+| DynamoDB write (`grantWriteData`)   | Events table                                                 |
+| `events:PutEvents`                  | Custom EventBridge bus                                       |
+| `ses:SendEmail`, `ses:SendRawEmail` | Account SES identities (only when `forwardRepliesTo` is set) |
 
 ## Backup and recovery
 
-| Feature                    | Status                                                               |
-| -------------------------- | -------------------------------------------------------------------- |
-| **Point-in-time recovery** | Enabled on both tables                                               |
-| **Removal policy**         | `RETAIN` - tables persist if the CloudFormation stack is deleted     |
-| **Data TTL**               | Disabled by default. Set `DATA_TTL_DAYS` to enable automatic cleanup |
+| Feature                | Configuration                                                           |
+| ---------------------- | ----------------------------------------------------------------------- |
+| Point-in-time recovery | Enabled on both DynamoDB tables                                         |
+| Removal policy         | `RETAIN` on both DynamoDB tables and the S3 template bucket             |
+| Data TTL               | Disabled by default; set `DATA_TTL_DAYS` to expire send logs and events |
 
-PITR backups inherit the table's encryption settings.
+Point-in-time recovery backups inherit each table's encryption configuration.
 
 ## Network security
 
-Lambda functions run in the default Lambda execution environment (no VPC). If your compliance requirements demand that DynamoDB traffic stays within the AWS network:
+Lambda functions run in the standard AWS Lambda network by default. If your compliance policy requires DynamoDB and S3 traffic to stay inside a VPC:
 
-1. Place Lambdas in a VPC
-2. Add a DynamoDB **gateway VPC endpoint**
-3. Add an S3 gateway endpoint
+1. Attach your Lambda functions to a VPC.
+2. Add a DynamoDB gateway VPC endpoint.
+3. Add an S3 gateway VPC endpoint.
 
-This is not required for most deployments - all SDK traffic already uses HTTPS.
+Most deployments do not need a VPC because all AWS SDK traffic uses HTTPS.
+
+## Mailshot Studio security
+
+- In local mode (`pnpm studio`), Mailshot Studio binds to `127.0.0.1` by default so local filesystem edits and deploy routes are unreachable from other machines on your network.
+- In cloud mode (`STUDIO_MODE=cloud`), local filesystem edits and deploy routes are disabled, and Mailshot Studio has no built-in login screen. Place cloud deployments behind Vercel Authentication, Cloudflare Access, or your organization's SSO proxy.
 
 ## GDPR and data deletion
 
-Mailshot stores subscriber PII (email, first name, custom attributes) in DynamoDB. To support data subject access requests:
+Mailshot stores subscriber PII (email, first name, and custom attributes) in DynamoDB. To fulfill deletion requests:
 
-- **Delete a subscriber** - Use the `delete_subscriber` MCP tool or call the DynamoDB delete operations directly. This removes the profile, all execution records, and send logs.
-- **Engagement events** - If `DATA_TTL_DAYS` is set, events expire automatically. For immediate deletion, query by `PK = SUB#{email}` and delete all matching items.
-- **SES suppression list** - Use the `remove_suppression` MCP tool to remove an email from the account-level suppression list.
+- Call the [`delete_subscriber` MCP tool](/docs/mcp-server#subscribers-6) (or delete the subscriber from Mailshot Studio). This stops active executions and removes the profile, execution rows, inverted execution rows, tag rows, send logs, suppression record, and all engagement events across both tables.
+- If the address was also suppressed for a bounce or complaint, call [`remove_suppression`](/docs/mcp-server#suppression-2) to remove the address from the SES account-level suppression list.
 
-## What not to store
+## Data not to store
 
-Subscriber attributes are flexible - any key-value pair can be stored as a top-level DynamoDB column. However, do not store:
+Subscriber attributes accept arbitrary JSON values as top-level DynamoDB attributes, but do not store sensitive regulated data there:
 
-- **Payment data** (card numbers, bank accounts) - use a PCI-compliant vault
-- **Passwords or secrets** - these belong in Cognito, Auth0, or similar
-- **Health information** - requires HIPAA-compliant storage with BAA
+- Payment card numbers or bank account details (use a PCI-compliant payment processor)
+- Passwords, API keys, or authentication secrets (use an identity provider)
+- Protected health information (requires HIPAA-compliant storage and a BAA)
 
-Subscriber attributes are meant for personalization and segmentation: platform, country, plan, signup date, etc.
+Keep subscriber attributes scoped to personalization and segmentation fields such as plan, country, platform, or signup date.

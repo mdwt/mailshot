@@ -267,7 +267,6 @@ export function SubscribersClient() {
   const [configured, setConfigured] = React.useState<boolean>(true);
   const [configError, setConfigError] = React.useState<string | null>(null);
 
-  // Directory server-side query & cursor pagination state
   const [dirSearchInput, setDirSearchInput] = React.useState("");
   const [debouncedDirQuery, setDebouncedDirQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("all");
@@ -285,7 +284,6 @@ export function SubscribersClient() {
   const [rowSelection, setRowSelection] = React.useState<RowSelectionState>({});
   const [tags, setTags] = React.useState<TagSummary[]>([]);
 
-  // Suppression server-side query & cursor pagination state
   const [suppSearchInput, setSuppSearchInput] = React.useState("");
   const [debouncedSuppQuery, setDebouncedSuppQuery] = React.useState("");
   const [reasonFilter, setReasonFilter] = React.useState<SuppressionReasonFilter>("all");
@@ -302,7 +300,6 @@ export function SubscribersClient() {
   const [removeSuppTarget, setRemoveSuppTarget] = React.useState<string | null>(null);
   const [removingSupp, setRemovingSupp] = React.useState(false);
 
-  // Add subscriber dialog
   const [addOpen, setAddOpen] = React.useState(false);
   const [addEmail, setAddEmail] = React.useState("");
   const [addFirstName, setAddFirstName] = React.useState("");
@@ -311,7 +308,6 @@ export function SubscribersClient() {
   const [addError, setAddError] = React.useState<string | null>(null);
   const [addSaving, setAddSaving] = React.useState(false);
 
-  // Bulk CSV import dialog
   const [importOpen, setImportOpen] = React.useState(false);
   const [csvText, setCsvText] = React.useState("");
   const [defaultTagsInput, setDefaultTagsInput] = React.useState("");
@@ -322,7 +318,6 @@ export function SubscribersClient() {
   const dirFetchCounter = React.useRef(0);
   const suppFetchCounter = React.useRef(0);
 
-  // Debounce directory search (300ms)
   React.useEffect(() => {
     const handle = window.setTimeout(() => {
       setDebouncedDirQuery(dirSearchInput.trim());
@@ -330,7 +325,6 @@ export function SubscribersClient() {
     return () => window.clearTimeout(handle);
   }, [dirSearchInput]);
 
-  // Debounce suppression search (300ms)
   React.useEffect(() => {
     const handle = window.setTimeout(() => {
       setDebouncedSuppQuery(suppSearchInput.trim());
@@ -338,14 +332,12 @@ export function SubscribersClient() {
     return () => window.clearTimeout(handle);
   }, [suppSearchInput]);
 
-  // Reset directory cursor stack when query/filters/pageSize change
   React.useEffect(() => {
     setDirCursorStack([undefined]);
     setDirPageIndex(0);
     setRowSelection({});
   }, [debouncedDirQuery, statusFilter, tagFilter, dirPageSize]);
 
-  // Reset suppression cursor stack when query/reason/pageSize change
   React.useEffect(() => {
     setSuppCursorStack([undefined]);
     setSuppPageIndex(0);
@@ -497,7 +489,6 @@ export function SubscribersClient() {
     setSuppPageIndex((prev) => prev - 1);
   }, [suppPageIndex]);
 
-  // Add subscriber handler
   const handleAddSubscriber = async (event: React.FormEvent) => {
     event.preventDefault();
     setAddError(null);
@@ -564,7 +555,6 @@ export function SubscribersClient() {
     }
   };
 
-  // CSV parsing memo
   const parsedDefaultTags = React.useMemo(
     () =>
       defaultTagsInput
@@ -908,7 +898,6 @@ export function SubscribersClient() {
             </TabsPrimitive.Trigger>
           </TabsPrimitive.List>
 
-          {/* Directory tab */}
           <TabsPrimitive.Content
             value="directory"
             className="flex flex-col gap-4 focus:outline-none"
@@ -1110,7 +1099,6 @@ export function SubscribersClient() {
             />
           </TabsPrimitive.Content>
 
-          {/* Suppression tab */}
           <TabsPrimitive.Content
             value="suppression"
             className="flex flex-col gap-4 focus:outline-none"
@@ -1235,7 +1223,6 @@ export function SubscribersClient() {
         </TabsPrimitive.Root>
       )}
 
-      {/* Add Subscriber Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent>
           <DialogHeader>
@@ -1325,7 +1312,6 @@ export function SubscribersClient() {
         </DialogContent>
       </Dialog>
 
-      {/* Bulk CSV Import Dialog */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
@@ -1511,7 +1497,6 @@ export function SubscribersClient() {
         </DialogContent>
       </Dialog>
 
-      {/* Remove Suppression Confirmation Dialog */}
       <Dialog
         open={Boolean(removeSuppTarget)}
         onOpenChange={(open) => {

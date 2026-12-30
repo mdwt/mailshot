@@ -5,7 +5,7 @@ import { marshall } from "@aws-sdk/util-dynamodb";
 import { EventBridgeClient, PutEventsCommand } from "@aws-sdk/client-eventbridge";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { simpleParser } from "mailparser";
-import { normalizeEmail, subscriberPK, eventSK } from "@mailshot/shared";
+import { formatFromAddress, normalizeEmail, subscriberPK, eventSK } from "@mailshot/shared";
 import { resolveConfig } from "../lib/config.js";
 import {
   getSubscriberProfile,
@@ -30,12 +30,90 @@ interface SESReceiptNotification {
     source: string;
     commonHeaders: {
       from: string[];
-      subject: string;
-      messageId: string;
+      subject?: string;
+      messageId?: string;
     };
     headers?: Array<{ name: string; value: string }>;
   };
-  content: string; // Raw MIME email content
+  content: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function parseReceiptNotification(raw: string): {
+  notification: SESReceiptNotification | null;
+  notificationType?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { notification: null };
+  }
+  if (!isRecord(parsed)) return { notification: null };
+  const notificationType =
+    typeof parsed.notificationType === "string" ? parsed.notificationType : undefined;
+  if (notificationType !== "Received") {
+    return { notification: null, notificationType };
+  }
+
+  if (
+    typeof parsed.content !== "string" ||
+    !isRecord(parsed.receipt) ||
+    typeof parsed.receipt.timestamp !== "string" ||
+    !isStringArray(parsed.receipt.recipients) ||
+    !isRecord(parsed.receipt.action) ||
+    typeof parsed.receipt.action.type !== "string" ||
+    !isRecord(parsed.mail) ||
+    typeof parsed.mail.source !== "string" ||
+    !isRecord(parsed.mail.commonHeaders) ||
+    !isStringArray(parsed.mail.commonHeaders.from)
+  ) {
+    return { notification: null, notificationType };
+  }
+
+  const headers: Array<{ name: string; value: string }> = [];
+  if (Array.isArray(parsed.mail.headers)) {
+    for (const h of parsed.mail.headers) {
+      if (isRecord(h) && typeof h.name === "string" && typeof h.value === "string") {
+        headers.push({ name: h.name, value: h.value });
+      }
+    }
+  }
+
+  return {
+    notificationType,
+    notification: {
+      notificationType: "Received",
+      receipt: {
+        timestamp: parsed.receipt.timestamp,
+        recipients: parsed.receipt.recipients,
+        action: { type: parsed.receipt.action.type },
+      },
+      mail: {
+        source: parsed.mail.source,
+        commonHeaders: {
+          from: parsed.mail.commonHeaders.from,
+          subject:
+            typeof parsed.mail.commonHeaders.subject === "string"
+              ? parsed.mail.commonHeaders.subject
+              : undefined,
+          messageId:
+            typeof parsed.mail.commonHeaders.messageId === "string"
+              ? parsed.mail.commonHeaders.messageId
+              : undefined,
+        },
+        headers,
+      },
+      content: parsed.content,
+    },
+  };
 }
 
 function extractHeader(
@@ -55,16 +133,15 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
     const config = resolveConfig();
 
     for (const record of event.Records) {
-      const notification = JSON.parse(record.Sns.Message) as SESReceiptNotification;
+      const { notification, notificationType } = parseReceiptNotification(record.Sns.Message);
 
-      if (notification.notificationType !== "Received") {
-        logger.debug("Skipping non-received notification", {
-          type: notification.notificationType,
+      if (!notification) {
+        logger.debug("Skipping non-received or malformed notification", {
+          type: notificationType ?? "unknown",
         });
         continue;
       }
 
-      // Parse the raw email content from the SNS notification
       const parsed = await simpleParser(notification.content);
       const rawFrom = parsed.from?.value?.[0]?.address ?? notification.mail.source;
       const fromAddress = normalizeEmail(rawFrom);
@@ -73,7 +150,6 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
       const inReplyTo =
         parsed.inReplyTo ?? extractHeader(notification.mail.headers ?? [], "In-Reply-To");
 
-      // Look up subscriber by sender email
       const profile = await getSubscriberProfile(config.tableName, fromAddress);
       if (!profile) {
         logger.info("Inbound reply from unknown sender skipped", {
@@ -84,7 +160,6 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
         continue;
       }
 
-      // Best-effort correlation: match In-Reply-To header to send log
       let sequenceId = "";
       let templateKey = "";
       const sesMessageId = inReplyTo?.replace(/^<|>$/g, "") ?? "";
@@ -102,7 +177,6 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
         }
       }
 
-      // Write reply event to Events table (same pattern as engagement-handler)
       const timestamp = notification.receipt.timestamp;
       const now = new Date();
       const ttl = config.dataTtlDays
@@ -130,7 +204,6 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
         }),
       );
 
-      // Update sequence reply counter when correlated
       if (sequenceId) {
         try {
           await incrementSequenceCounter(config.tableName, sequenceId, "reply");
@@ -143,7 +216,6 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
         }
       }
 
-      // Publish email.replied event to EventBridge
       if (config.eventBusName) {
         await eventBridge.send(
           new PutEventsCommand({
@@ -164,7 +236,6 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
         );
       }
 
-      // Forward reply to configured inbox
       let forwarded = false;
       if (config.replyForwardTo) {
         const safeFrom = sanitizeHeaderValue(fromAddress);
@@ -173,7 +244,7 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
         ).replace(/[<>]/g, "");
         try {
           const rewritten = rewriteFromHeader(notification.content, {
-            newFrom: `"Reply from ${safeFrom}" <${safeRecipient}>`,
+            newFrom: formatFromAddress(`Reply from ${safeFrom}`, safeRecipient),
             replyTo: safeFrom,
           });
 

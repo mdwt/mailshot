@@ -162,9 +162,9 @@ describe("check-condition handler", () => {
   describe("unknown check", () => {
     it("returns false for unknown check type", async () => {
       const result = await handler({
-        check: "unknown_check" as any,
+        check: "unknown_check",
         subscriber: { email: "user@example.com" },
-      });
+      } as any);
 
       expect(result).toEqual({ result: false });
     });

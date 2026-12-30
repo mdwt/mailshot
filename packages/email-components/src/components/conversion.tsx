@@ -280,7 +280,6 @@ export function createConversionComponents(theme: EmailBrandTheme) {
       );
     },
 
-    // Backward-compatible single CTA button
     CtaButton: ({
       props,
     }: {
@@ -309,7 +308,6 @@ export function createConversionComponents(theme: EmailBrandTheme) {
     ),
 
     TestimonialCard,
-    // Backward-compatible alias
     Testimonial: TestimonialCard,
 
     PricingCard: ({
@@ -525,7 +523,6 @@ export function createConversionComponents(theme: EmailBrandTheme) {
     ),
 
     CodeOtpBox,
-    // Backward-compatible alias
     CodeBox: CodeOtpBox,
 
     ReceiptSummary: ({
@@ -735,7 +732,6 @@ export function createConversionComponents(theme: EmailBrandTheme) {
       </Section>
     ),
 
-    // Backward-compatible structured key-value list
     KeyValueList: ({
       props,
     }: {

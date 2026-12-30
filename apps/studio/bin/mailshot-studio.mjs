@@ -23,11 +23,32 @@ function parsePort(argv) {
   return process.env.PORT || "3333";
 }
 
+function parseHostname(argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--hostname" || arg === "--host" || arg === "-H") {
+      const next = argv[i + 1];
+      if (next) return next;
+    } else if (arg.startsWith("--hostname=")) {
+      return arg.slice("--hostname=".length);
+    } else if (arg.startsWith("--host=")) {
+      return arg.slice("--host=".length);
+    }
+  }
+  return process.env.MAILSHOT_STUDIO_HOST || "127.0.0.1";
+}
+
+function formatHostForUrl(host) {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
 function hasProductionBuild(dir) {
   return fs.existsSync(path.join(dir, ".next", "BUILD_ID"));
 }
 
-const port = parsePort(process.argv.slice(2));
+const cliArgs = process.argv.slice(2);
+const port = parsePort(cliArgs);
+const hostname = parseHostname(cliArgs);
 const projectDir = process.env.MAILSHOT_PROJECT_DIR || process.cwd();
 const mode = process.env.STUDIO_MODE || "local";
 const nextCommand = hasProductionBuild(studioDir) ? "start" : "dev";
@@ -45,21 +66,27 @@ try {
 
 process.stdout.write(
   `\nMailshot Studio (${mode})\n` +
-    `  URL:     http://localhost:${port}\n` +
+    `  URL:     http://${formatHostForUrl(hostname)}:${port}\n` +
+    `  Host:    ${hostname}\n` +
     `  Project: ${projectDir}\n` +
     `  Server:  next ${nextCommand}\n\n`,
 );
 
-const child = spawn(process.execPath, [nextBin, nextCommand, "--port", String(port)], {
-  cwd: studioDir,
-  stdio: "inherit",
-  env: {
-    ...process.env,
-    PORT: String(port),
-    MAILSHOT_PROJECT_DIR: projectDir,
-    STUDIO_MODE: mode,
+const child = spawn(
+  process.execPath,
+  [nextBin, nextCommand, "--port", String(port), "--hostname", hostname],
+  {
+    cwd: studioDir,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      PORT: String(port),
+      MAILSHOT_STUDIO_HOST: hostname,
+      MAILSHOT_PROJECT_DIR: projectDir,
+      STUDIO_MODE: mode,
+    },
   },
-});
+);
 
 const forwardSignal = (signal) => {
   if (!child.killed) {

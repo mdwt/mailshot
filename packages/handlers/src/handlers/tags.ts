@@ -32,10 +32,12 @@ export const handler = async (event: TagsInput, context?: Context): Promise<Tags
       case "delete":
         tags = await removeSubscriberTags(config.tableName, email, event.tags);
         break;
-      default:
+      default: {
+        const _exhaustive: never = event.action;
         throw new Error(
-          `Unknown action "${String(event.action)}" — expected "add", "delete" or "merge"`,
+          `Unknown action "${String(_exhaustive)}" — expected "add", "delete" or "merge"`,
         );
+      }
     }
 
     logger.info("Tags applied", {

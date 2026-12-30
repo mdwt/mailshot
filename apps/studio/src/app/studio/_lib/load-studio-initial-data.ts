@@ -1,5 +1,3 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import type { Spec } from "@json-render/core";
 import { createDefaultAiRegistry } from "@mailshot/ai";
 import {
@@ -8,10 +6,15 @@ import {
   resolveEmailTheme,
   STARTER_EMAIL_SPECS,
 } from "@mailshot/email-components";
-import { TemplatesService } from "@mailshot/sdk/admin";
+import { renderLiquid } from "@mailshot/sdk/admin";
 import type { EmailBrandTheme, EmailTemplateSpecDocument } from "@mailshot/shared";
 import type { StudioInitialData, StudioTemplateSummary } from "@/components/studio/types";
-import { listLocalSequences, type LocalTemplateEntry } from "@/lib/local-project";
+import { listLocalSequences } from "@/lib/local-project";
+import {
+  collectStandaloneLocalTemplates,
+  parseSafeTemplateKey,
+  readLocalTemplateFiles,
+} from "@/lib/local-templates";
 import { getAiConfig, getProjectDir, tryGetAdmin } from "@/lib/studio-context";
 
 const DEFAULT_SAMPLE_DATA: Record<string, unknown> = {
@@ -22,97 +25,8 @@ const DEFAULT_SAMPLE_DATA: Record<string, unknown> = {
   unsubscribeUrl: "https://example.com/unsubscribe?token=preview",
 };
 
-function readLocalTemplateFiles(
-  projectDir: string,
-  templateKey: string,
-): {
-  html: string | null;
-  text: string | null;
-  spec: EmailTemplateSpecDocument | null;
-} | null {
-  const parts = templateKey.split("/");
-  const seqId = parts.length > 1 ? parts[0]! : "broadcasts";
-  const name = parts.length > 1 ? parts.slice(1).join("-") : parts[0]!;
-
-  const buildDir = path.join(projectDir, "build", seqId, "templates");
-  const htmlPath = path.join(buildDir, `${name}.html`);
-  const textPath = path.join(buildDir, `${name}.txt`);
-  const buildSpecPath = path.join(buildDir, `${name}.email.json`);
-  const seqSpecPath = path.join(projectDir, "sequences", seqId, "specs", `${name}.email.json`);
-
-  const html = fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, "utf-8") : null;
-  const text = fs.existsSync(textPath) ? fs.readFileSync(textPath, "utf-8") : null;
-
-  let spec: EmailTemplateSpecDocument | null = null;
-  const specFile = fs.existsSync(seqSpecPath)
-    ? seqSpecPath
-    : fs.existsSync(buildSpecPath)
-      ? buildSpecPath
-      : null;
-
-  if (specFile) {
-    try {
-      spec = JSON.parse(fs.readFileSync(specFile, "utf-8")) as EmailTemplateSpecDocument;
-    } catch {
-      spec = null;
-    }
-  }
-
-  if (html === null && text === null && spec === null) {
-    return null;
-  }
-
-  return { html, text, spec };
-}
-
-function collectStandaloneLocalTemplates(projectDir: string): LocalTemplateEntry[] {
-  const byKey = new Map<string, LocalTemplateEntry>();
-  const ensure = (key: string): LocalTemplateEntry => {
-    let entry = byKey.get(key);
-    if (!entry) {
-      entry = { key, hasHtml: false, hasSpec: false };
-      byKey.set(key, entry);
-    }
-    return entry;
-  };
-
-  const buildRoot = path.join(projectDir, "build");
-  if (fs.existsSync(buildRoot)) {
-    for (const dirent of fs.readdirSync(buildRoot, { withFileTypes: true })) {
-      if (!dirent.isDirectory()) continue;
-      const templatesDir = path.join(buildRoot, dirent.name, "templates");
-      if (!fs.existsSync(templatesDir)) continue;
-
-      for (const file of fs.readdirSync(templatesDir)) {
-        const fullPath = path.join(templatesDir, file);
-        const stat = fs.statSync(fullPath);
-        if (!stat.isFile()) continue;
-
-        if (file.endsWith(".html")) {
-          const name = file.slice(0, -".html".length);
-          const entry = ensure(`${dirent.name}/${name}`);
-          entry.htmlPath = fullPath;
-          entry.hasHtml = true;
-          entry.updatedAt = stat.mtime.toISOString();
-        } else if (file.endsWith(".txt")) {
-          const name = file.slice(0, -".txt".length);
-          const entry = ensure(`${dirent.name}/${name}`);
-          entry.textPath = fullPath;
-        } else if (file.endsWith(".email.json")) {
-          const name = file.slice(0, -".email.json".length);
-          const entry = ensure(`${dirent.name}/${name}`);
-          entry.specPath = fullPath;
-          entry.hasSpec = true;
-          if (!entry.updatedAt) entry.updatedAt = stat.mtime.toISOString();
-        }
-      }
-    }
-  }
-
-  return [...byKey.values()];
-}
-
 export async function loadStudioInitialData(requestedKey?: string): Promise<StudioInitialData> {
+  const safeRequestedKey = requestedKey ? parseSafeTemplateKey(requestedKey) : null;
   const { admin } = tryGetAdmin();
   const projectDir = getProjectDir();
   const registry = createDefaultAiRegistry();
@@ -121,7 +35,6 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
   const adapter = registry.get(aiConfig.provider);
   const aiConfigured = adapter.validateConfig(aiConfig).valid;
 
-  // Load brand theme
   let theme: EmailBrandTheme = DEFAULT_EMAIL_THEME;
   if (admin) {
     try {
@@ -142,7 +55,6 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
     }
   }
 
-  // Load merged template summaries
   const mergedTemplates = new Map<string, StudioTemplateSummary>();
   if (admin) {
     try {
@@ -195,7 +107,7 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
   }
 
   const defaultPreset = STARTER_EMAIL_SPECS[0]!;
-  let templateKey = requestedKey || `broadcasts/${defaultPreset.id}`;
+  let templateKey = safeRequestedKey || `broadcasts/${defaultPreset.id}`;
   let subject = defaultPreset.subject;
   let previewText = defaultPreset.previewText;
   let spec: Spec | null = defaultPreset.spec;
@@ -205,7 +117,7 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
   let loadedSpecDoc: EmailTemplateSpecDocument | null = null;
   let initialNotice: string | undefined;
 
-  if (requestedKey) {
+  if (safeRequestedKey) {
     let foundHtml: string | null = null;
     let foundText: string | null = null;
     let foundSpec: EmailTemplateSpecDocument | null = null;
@@ -214,9 +126,9 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
     if (admin) {
       try {
         const [s3Html, s3Text, s3Spec] = await Promise.all([
-          admin.templates.getHtml(requestedKey).catch(() => null),
-          admin.templates.getText(requestedKey).catch(() => null),
-          admin.templates.getSpec(requestedKey).catch(() => null),
+          admin.templates.getHtml(safeRequestedKey).catch(() => null),
+          admin.templates.getText(safeRequestedKey).catch(() => null),
+          admin.templates.getSpec(safeRequestedKey).catch(() => null),
         ]);
         if (s3Html !== null || s3Text !== null || s3Spec !== null) {
           foundHtml = s3Html;
@@ -230,7 +142,7 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
     }
 
     if (projectDir && (foundFrom === null || !foundSpec)) {
-      const local = readLocalTemplateFiles(projectDir, requestedKey);
+      const local = readLocalTemplateFiles(projectDir, safeRequestedKey);
       if (local) {
         if (foundFrom === null) {
           foundHtml = local.html;
@@ -244,7 +156,7 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
     }
 
     if (foundFrom) {
-      templateKey = requestedKey;
+      templateKey = safeRequestedKey;
       loadedSource = foundFrom;
       loadedSpecDoc = foundSpec;
       if (foundSpec && foundSpec.spec) {
@@ -257,12 +169,12 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
         previewText = "";
         rawHtml = foundHtml ?? "";
         rawText = foundText ?? "";
-        initialNotice = `Loaded HTML-only template "${requestedKey}". Ask the AI designer to convert it into structured blocks.`;
+        initialNotice = `Loaded HTML-only template "${safeRequestedKey}". Ask the AI designer to convert it into structured blocks.`;
       }
     } else {
-      templateKey = requestedKey;
+      templateKey = safeRequestedKey;
       loadedSource = "new";
-      initialNotice = `Template "${requestedKey}" does not exist yet — starting from the Welcome Onboarding preset.`;
+      initialNotice = `Template "${safeRequestedKey}" does not exist yet — starting from the Welcome Onboarding preset.`;
     }
   }
 
@@ -277,15 +189,10 @@ export async function loadStudioInitialData(requestedKey?: string): Promise<Stud
     currentYear: new Date().getFullYear(),
   };
 
-  const renderLiquid = (tpl: string) =>
-    admin
-      ? admin.templates.renderLiquid(tpl, vars)
-      : TemplatesService.prototype.renderLiquid(tpl, vars);
-
   const [previewHtml, renderedPlainText, renderedSubject] = await Promise.all([
-    renderLiquid(rawHtml),
-    renderLiquid(rawText),
-    renderLiquid(subject),
+    renderLiquid(rawHtml, vars),
+    renderLiquid(rawText, vars),
+    renderLiquid(subject, vars),
   ]);
 
   return {

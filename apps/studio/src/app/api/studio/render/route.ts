@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { Spec } from "@json-render/core";
 import { renderEmailSpec } from "@mailshot/email-components";
-import { TemplatesService } from "@mailshot/sdk/admin";
+import { renderLiquid } from "@mailshot/sdk/admin";
 import { extractAttributes, type EmailBrandTheme } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { errorJson } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -31,17 +32,6 @@ const DEFAULT_SAMPLE_DATA: Record<string, unknown> = {
   plan: "Pro",
   unsubscribeUrl: "https://example.com/unsubscribe?token=preview",
 };
-
-async function applyLiquid(
-  template: string,
-  variables: Record<string, unknown>,
-  admin: ReturnType<typeof tryGetAdmin>["admin"],
-): Promise<string> {
-  if (admin) {
-    return admin.templates.renderLiquid(template, variables);
-  }
-  return TemplatesService.prototype.renderLiquid(template, variables);
-}
 
 export async function POST(request: Request) {
   let body: unknown;
@@ -145,9 +135,9 @@ export async function POST(request: Request) {
     }
 
     const [previewHtml, previewText, renderedSubject] = await Promise.all([
-      applyLiquid(rawHtml, variables, admin),
-      applyLiquid(rawText, variables, admin),
-      applyLiquid(subject, variables, admin),
+      renderLiquid(rawHtml, variables),
+      renderLiquid(rawText, variables),
+      renderLiquid(subject, variables),
     ]);
 
     return NextResponse.json({
@@ -161,14 +151,6 @@ export async function POST(request: Request) {
       subscriberData,
     });
   } catch (err) {
-    const friendly = toFriendlyError(err, "render the email preview");
-    return NextResponse.json(
-      {
-        title: friendly.title,
-        error: friendly.message,
-        action: friendly.action,
-      },
-      { status: 400 },
-    );
+    return errorJson(err, "render the email preview", 400);
   }
 }

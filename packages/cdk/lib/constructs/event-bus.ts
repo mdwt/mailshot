@@ -28,7 +28,6 @@ export class EventBusConstruct extends Construct {
     for (const def of props.definitions) {
       const prefix = pascalCase(def.id);
 
-      // ── Sequence trigger → Step Function ─────────────────────────────
       const sm = props.stateMachines.get(def.id);
       if (!sm) {
         throw new Error(`No state machine found for sequence '${def.id}'`);
@@ -60,7 +59,6 @@ export class EventBusConstruct extends Construct {
         ],
       });
 
-      // ── Event-triggered fire-and-forget emails ───────────────────────
       if (def.events) {
         for (let i = 0; i < def.events.length; i++) {
           const evt = def.events[i];
@@ -102,7 +100,6 @@ export class EventBusConstruct extends Construct {
         }
       }
 
-      // ── Exit events → SequenceExitFn ─────────────────────────────
       if (def.exitOn) {
         for (let i = 0; i < def.exitOn.length; i++) {
           const exit = def.exitOn[i];
@@ -129,7 +126,6 @@ export class EventBusConstruct extends Construct {
       }
     }
 
-    // ── Subscribe event → SubscribeFn ───────────────────────────────
     new events.Rule(this, "SubscribeRule", {
       eventBus: this.eventBus,
       ruleName: "subscriber-subscribed",

@@ -84,7 +84,6 @@ export function createFooterComponents(theme: EmailBrandTheme) {
 
   return {
     ComplianceFooter,
-    // Backward-compatible alias
     EmailFooter: ComplianceFooter,
 
     FooterMultiColumn: ({

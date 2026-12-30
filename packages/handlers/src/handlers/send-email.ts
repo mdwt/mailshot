@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { SFNClient, StopExecutionCommand } from "@aws-sdk/client-sfn";
 import {
+  formatFromAddress,
   normalizeEmail,
   type SendEmailInput,
   type RegisterOutput,
@@ -27,14 +28,23 @@ import { createLogger, extractErrorFields, withHandlerLogger } from "../lib/logg
 const logger = createLogger("send-email");
 const sfn = new SFNClient({});
 
-export function formatFromAddress(fromName: string | undefined, fromEmail: string): string {
-  const cleanEmail = fromEmail.replace(/[\r\n]/g, "").trim();
-  const cleanName = (fromName ?? "").replace(/[\r\n]/g, "").trim();
-  if (!cleanName) {
-    return cleanEmail;
+function parseSqsPayload(body: string): SendEmailInput {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid SQS payload: expected JSON object");
   }
-  const escapedName = cleanName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `"${escapedName}" <${cleanEmail}>`;
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.action !== "string") {
+    throw new Error("Invalid SQS payload: missing action");
+  }
+  if (
+    typeof obj.subscriber !== "object" ||
+    obj.subscriber === null ||
+    typeof (obj.subscriber as Record<string, unknown>).email !== "string"
+  ) {
+    throw new Error("Invalid SQS payload: missing subscriber.email");
+  }
+  return parsed as SendEmailInput;
 }
 
 export const handler = async (
@@ -42,14 +52,13 @@ export const handler = async (
   context?: Context,
 ): Promise<RegisterOutput | SendOutput | { completed: true } | SQSBatchResponse> => {
   return withHandlerLogger("send-email", context, async ({ elapsedMs }) => {
-    // SQS batch invocation (from broadcast queue) with ReportBatchItemFailures
     if ("Records" in event) {
       const batchItemFailures: SQSBatchItemFailure[] = [];
       let processedCount = 0;
 
       for (const record of event.Records) {
         try {
-          const payload = JSON.parse(record.body) as SendEmailInput;
+          const payload = parseSqsPayload(record.body);
           await processEvent(payload, elapsedMs, { isBroadcast: true });
           processedCount += 1;
         } catch (err) {
@@ -131,6 +140,12 @@ async function processEvent(
         durationMs: elapsedMs(),
       });
       return { completed: true };
+    default: {
+      const _exhaustive: never = event;
+      throw new Error(
+        `Unhandled send-email action: ${String((_exhaustive as { action?: unknown }).action)}`,
+      );
+    }
   }
 }
 
@@ -144,7 +159,6 @@ async function handleRegister(
 
   await upsertSubscriberProfile(config.tableName, normalizedSubscriber);
 
-  // Guard: don't start a sequence for suppressed subscribers, or unsubscribed subscribers on non-transactional sequences
   const profile = await getSubscriberProfile(config.tableName, email);
   if (profile?.unsubscribed && !event.transactional) {
     logger.info("Registration blocked - subscriber unsubscribed", {
@@ -167,7 +181,6 @@ async function handleRegister(
     throw new Error(`Cannot register sequence for suppressed subscriber: ${email}`);
   }
 
-  // Check for existing execution and stop it
   const existing = await getExecution(config.tableName, email, event.sequenceId);
   if (existing) {
     logger.warn("Stopping existing execution before registering new one", {
@@ -221,10 +234,12 @@ async function handleSend(
 ): Promise<SendOutput> {
   const email = normalizeEmail(event.subscriber.email);
 
-  // Resolve A/B variant if present
-  let templateKey = event.templateKey ?? "";
-  let subject = event.subject ?? "";
-  if (event.variants?.length) {
+  let templateKey: string;
+  let subject: string;
+  if (event.variants !== undefined) {
+    if (event.variants.length === 0) {
+      throw new Error("Send event variants must not be empty");
+    }
     const index = selectVariant(email, sequenceId, event.variants.length);
     templateKey = event.variants[index].templateKey;
     subject = event.variants[index].subject;
@@ -234,6 +249,9 @@ async function handleSend(
       variantIndex: index,
       templateKey,
     });
+  } else {
+    templateKey = event.templateKey;
+    subject = event.subject;
   }
 
   const profile =
@@ -241,7 +259,6 @@ async function handleSend(
       ? prefetchedProfile
       : await getSubscriberProfile(config.tableName, email);
 
-  // Pre-send checks
   if (profile?.unsubscribed && !event.transactional) {
     logger.info("Email send skipped", {
       outcome: "skipped_unsubscribed",
@@ -270,11 +287,10 @@ async function handleSend(
     throw new Error("Missing sender.fromEmail in event payload");
   }
 
-  // Load display names and build context
   const displayNameMap = await loadDisplayNames(config.templateBucket);
   const attributes =
     (profile ? extractAttributes(profile) : null) ?? event.subscriber.attributes ?? {};
-  const displayNames = resolveDisplayNames(displayNameMap, attributes as Record<string, unknown>);
+  const displayNames = resolveDisplayNames(displayNameMap, attributes);
 
   const hasUnsubscribeBaseUrl = Boolean(config.unsubscribeBaseUrl);
   const wantsListUnsubscribe = !event.transactional && sender.listUnsubscribe !== false;
@@ -316,7 +332,7 @@ async function handleSend(
   );
   const renderedSubject = await renderString(subject, renderContext);
 
-  const fromAddress = formatFromAddress(sender.fromName, sender.fromEmail);
+  const fromAddress = formatFromAddress(sender.fromName ?? "", sender.fromEmail);
 
   const messageId = await sendEmail({
     from: fromAddress,

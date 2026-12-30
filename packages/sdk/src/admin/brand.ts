@@ -1,23 +1,10 @@
 import { type DynamoDBClient, GetItemCommand, PutItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { CONFIG_PK, BRAND_THEME_SK } from "@mailshot/shared";
+import { CONFIG_PK, BRAND_THEME_SK, DEFAULT_BRAND_THEME } from "@mailshot/shared";
 import type { EmailBrandTheme } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
 
-export const DEFAULT_BRAND_THEME: EmailBrandTheme = {
-  companyName: "Mailshot",
-  accentColor: "#18181b",
-  accentTextColor: "#ffffff",
-  backgroundColor: "#f5f5f4",
-  surfaceColor: "#ffffff",
-  textColor: "#18181b",
-  mutedTextColor: "#52525b",
-  borderColor: "#e4e4e7",
-  fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-  borderRadius: 8,
-  physicalAddress: "",
-  footerLinks: [],
-};
+export { DEFAULT_BRAND_THEME };
 
 export class BrandService {
   constructor(

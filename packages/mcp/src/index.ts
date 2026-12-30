@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { MailshotAdmin } from "@mailshot/sdk/admin";
-import type { BroadcastFilters, BroadcastInput } from "@mailshot/shared";
+import { EMAIL_EVENT_TYPES, type BroadcastFilters, type BroadcastInput } from "@mailshot/shared";
 import { z } from "zod";
 import { version } from "../package.json";
 import { resolveConfig } from "./config.js";
@@ -48,8 +48,6 @@ function buildBroadcastPayload(params: {
     ...(Object.keys(filters).length > 0 ? { filters } : {}),
   };
 }
-
-// ── Subscriber management ──────────────────────────────────────────────────
 
 server.registerTool(
   "get_subscriber",
@@ -119,7 +117,8 @@ server.registerTool(
 server.registerTool(
   "unsubscribe_subscriber",
   {
-    description: "Set subscriber as unsubscribed and stop all active executions",
+    description:
+      "Mark subscriber unsubscribed, stop active non-transactional executions, and record an unsubscribe event (does not add to the SES account suppression list)",
     inputSchema: { email: z.string().email() },
   },
   async ({ email }) => ({
@@ -147,8 +146,6 @@ server.registerTool(
     ],
   }),
 );
-
-// ── Suppression management ─────────────────────────────────────────────────
 
 server.registerTool(
   "list_suppressed",
@@ -184,15 +181,13 @@ server.registerTool(
   }),
 );
 
-// ── Engagement ─────────────────────────────────────────────────────────────
-
 server.registerTool(
   "get_subscriber_events",
   {
     description: "Get engagement events for one subscriber",
     inputSchema: {
       email: z.string().email(),
-      eventType: z.enum(["delivery", "open", "click", "bounce", "complaint", "reply"]).optional(),
+      eventType: z.enum(EMAIL_EVENT_TYPES).optional(),
       startDate: z.string().optional().describe("ISO 8601 date"),
       endDate: z.string().optional().describe("ISO 8601 date"),
       limit: z.number().int().min(1).max(100).optional().default(20),
@@ -223,7 +218,7 @@ server.registerTool(
     description: "Get engagement events across all subscribers for a template",
     inputSchema: {
       templateKey: z.string(),
-      eventType: z.enum(["delivery", "open", "click", "bounce", "complaint", "reply"]).optional(),
+      eventType: z.enum(EMAIL_EVENT_TYPES).optional(),
       startDate: z.string().optional().describe("ISO 8601 date"),
       endDate: z.string().optional().describe("ISO 8601 date"),
       limit: z.number().int().min(1).max(100).optional().default(20),
@@ -254,7 +249,7 @@ server.registerTool(
     description: "Get engagement events for all templates in a sequence",
     inputSchema: {
       sequenceId: z.string(),
-      eventType: z.enum(["delivery", "open", "click", "bounce", "complaint", "reply"]).optional(),
+      eventType: z.enum(EMAIL_EVENT_TYPES).optional(),
       startDate: z.string().optional().describe("ISO 8601 date"),
       endDate: z.string().optional().describe("ISO 8601 date"),
       limit: z.number().int().min(1).max(100).optional().default(20),
@@ -278,8 +273,6 @@ server.registerTool(
     ],
   }),
 );
-
-// ── Templates ──────────────────────────────────────────────────────────────
 
 server.registerTool(
   "list_templates",
@@ -338,8 +331,6 @@ server.registerTool(
   }),
 );
 
-// ── Sequences ─────────────────────────────────────────────────────────────
-
 server.registerTool(
   "list_sequences",
   {
@@ -395,8 +386,6 @@ server.registerTool(
     ],
   }),
 );
-
-// ── Broadcasts ───────────────────────────────────────────────────────────
 
 server.registerTool(
   "send_broadcast",
@@ -548,8 +537,6 @@ server.registerTool(
   }),
 );
 
-// ── Skills ─────────────────────────────────────────────────────────────────
-
 server.registerTool(
   "sync_skills",
   {
@@ -571,8 +558,6 @@ server.registerTool(
     ],
   }),
 );
-
-// ── System health ──────────────────────────────────────────────────────────
 
 server.registerTool(
   "get_failed_executions",
@@ -616,8 +601,6 @@ server.registerTool(
     ],
   }),
 );
-
-// ── Start server ───────────────────────────────────────────────────────────
 
 async function main() {
   const transport = new StdioServerTransport();

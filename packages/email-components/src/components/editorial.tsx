@@ -330,7 +330,6 @@ export function createEditorialComponents(theme: EmailBrandTheme) {
     },
 
     CalloutBox,
-    // Backward-compatible alias
     Callout: CalloutBox,
 
     PullQuote: ({
@@ -454,7 +453,6 @@ export function createEditorialComponents(theme: EmailBrandTheme) {
     },
 
     SignatureBlock,
-    // Backward-compatible alias
     AuthorSignoff: SignatureBlock,
   };
 }

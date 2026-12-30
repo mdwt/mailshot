@@ -103,8 +103,8 @@ importers:
         specifier: ^4.3.5
         version: 4.3.5
       typescript:
-        specifier: ^7.1.2
-        version: 7.1.2
+        specifier: ^5.9.3
+        version: 5.9.3
 
   apps/studio:
     dependencies:

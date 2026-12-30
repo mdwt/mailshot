@@ -1,31 +1,35 @@
 ---
 title: Sequences
-description: Define email sequences as TypeScript configs with send, wait, choice, and condition steps. Auto-discovered by CDK and deployed as Step Functions.
+description: Define email sequences in TypeScript with send, wait, choice, condition, events, and exitOn steps, auto-discovered by CDK and deployed to AWS Step Functions.
 ---
 
-A sequence is an ordered series of email sends, delays, and branching logic, orchestrated by AWS Step Functions. Each sequence is defined in a `sequence.config.ts` file and auto-discovered by CDK at deploy time.
+A sequence is an ordered series of email sends, delays, and branching rules orchestrated by AWS Step Functions. You define each sequence in `sequence.config.ts`, and CDK discovers it automatically at deploy time.
 
 ## File structure
 
-```
+```text
 sequences/<sequenceId>/
-  sequence.config.ts      Sequence definition (steps, trigger, timeout)
+  sequence.config.ts      Sequence definition (sender, trigger, timeout, steps)
   src/
-    emails/               React Email templates (.tsx)
-    render.ts             Renders .tsx → .html with Liquid placeholders
+    emails/               React Email templates (.tsx) or plain .html
+    render.ts             Renders templates into build/<sequenceId>/templates/
   package.json
   tsconfig.json
 ```
 
 ## Sequence config
 
-A sequence config satisfies the `SequenceDefinition` type from `@mailshot/shared`:
+Every sequence config satisfies `SequenceDefinition` from `@mailshot/shared`:
 
 ```typescript
 import type { SequenceDefinition } from "@mailshot/shared";
 
 export default {
   id: "trial-expiring",
+  sender: {
+    fromEmail: "hello@yourdomain.com",
+    fromName: "Your Product",
+  },
   trigger: {
     detailType: "trial.expiring",
     subscriberMapping: {
@@ -45,34 +49,45 @@ export default {
 
 ### Required fields
 
-| Field                       | Description                                                              |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `id`                        | Unique kebab-case identifier                                             |
-| `trigger.detailType`        | EventBridge detail-type that starts this sequence                        |
-| `trigger.subscriberMapping` | JSONPath expressions to extract subscriber fields from the event payload |
-| `timeoutMinutes`            | Maximum execution duration before Step Functions times out               |
-| `steps`                     | Array of step objects                                                    |
+| Field                       | Description                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `id`                        | Unique kebab-case identifier for the sequence                                   |
+| `sender`                    | Sender object with SES-verified `fromEmail`, `fromName`, and optional options   |
+| `trigger.detailType`        | EventBridge detail-type that starts this sequence                               |
+| `trigger.subscriberMapping` | JSONPath expressions extracting `email`, `firstName`, and optional `attributes` |
+| `timeoutMinutes`            | Maximum execution duration in minutes before Step Functions times out           |
+| `steps`                     | Non-empty array of step objects                                                 |
+
+### Transactional sequences
+
+Set `transactional: true` at the top level of `SequenceDefinition` only for genuinely transactional flows such as purchase receipts, onboarding tied to a purchase, or security notices. Transactional sequences:
+
+- Continue delivering to subscribers whose `unsubscribed` flag is `true`.
+- Omit `List-Unsubscribe` and `List-Unsubscribe-Post` headers.
+- Remain blocked for subscribers suppressed by a permanent bounce or spam complaint.
+
+Do not mark marketing or nurture sequences as transactional.
 
 ## Step types
 
 ### Send
 
-Invokes SendEmailFn to deliver an email:
+Invokes `SendEmailFn` to deliver an email:
 
 ```typescript
 { type: "send", templateKey: "onboarding/welcome", subject: "Welcome!" }
 ```
 
-- `templateKey` maps to an S3 path: `s3://bucket/onboarding/welcome.html`
-- Subject lines support Liquid variables — use `{{ firstName }}`, `{{ currentYear }}`, or any subscriber attribute:
+- `templateKey` maps to `s3://<bucket>/onboarding/welcome.html` (and optional `.txt`).
+- Subject lines evaluate LiquidJS variables such as `{{ firstName }}`, `{{ currentYear }}`, or any subscriber attribute:
   ```typescript
   { type: "send", templateKey: "onboarding/welcome", subject: "Hey {{ firstName }}, welcome!" }
   ```
-- Pre-send checks run automatically (unsubscribed, suppressed). If a check fails, the step returns `{ sent: false }` and the sequence continues - it does not throw.
+- Pre-send checks run automatically. If a subscriber is unsubscribed (for marketing sequences) or suppressed, `SendEmailFn` returns `{ sent: false, reason }` and the sequence continues without throwing.
 
 ### Wait
 
-Pauses the Step Functions execution until the specified duration elapses.
+Pauses the Step Functions execution until the specified duration elapses:
 
 ```typescript
 { type: "wait", days: 2 }
@@ -82,54 +97,54 @@ Pauses the Step Functions execution until the specified duration elapses.
 
 ### Choice
 
-Native Step Functions branching on a field in the execution input. No Lambda invocation - the state machine evaluates this directly. Use for data that's available when the sequence starts (subscriber attributes from the triggering event).
+Evaluates a native Step Functions branch against a field in the execution input, with no Lambda invocation. Use `choice` for subscriber attributes present in the triggering event payload:
 
 ```typescript
 {
   type: "choice",
   field: "$.subscriber.attributes.plan",
   branches: [
-    { value: "pro", steps: [/* ... */] },
-    { value: "free", steps: [/* ... */] },
+    { value: "pro", steps: [{ type: "send", templateKey: "onboarding/pro", subject: "Pro guide" }] },
+    { value: "free", steps: [{ type: "send", templateKey: "onboarding/free", subject: "Getting started" }] },
   ],
-  default: [/* fallback steps */],
+  default: [{ type: "send", templateKey: "onboarding/default", subject: "Welcome" }],
 }
 ```
 
-Choices can be nested. All branches converge automatically - steps after a choice run for every branch.
+You can nest choices inside branches. All branches converge automatically, so steps after a `choice` run for every branch.
 
 ### Condition
 
-Lambda-based check that queries DynamoDB at runtime. Use when the data isn't in the execution input (e.g., checking if an email was already sent, or if a profile field changed after the sequence started).
+Invokes `CheckConditionFn` to query DynamoDB at runtime. Use `condition` when the data is not in the triggering event payload (for example, checking send history or a profile attribute that changed after the sequence started):
 
 ```typescript
 {
   type: "condition",
   check: "has_been_sent",
   templateKey: "onboarding/welcome",
-  then: [],  // skip if already sent
+  then: [],
   else: [{ type: "send", templateKey: "onboarding/welcome", subject: "Welcome!" }],
 }
 ```
 
-Available checks:
+Available condition checks:
 
-- `has_been_sent` - requires `templateKey`. True if subscriber has received this template.
-- `subscriber_field_exists` - requires `field`. True if the attribute exists and is non-empty.
-- `subscriber_field_equals` - requires `field` and `value`. True if the attribute matches.
+- `has_been_sent` requires `templateKey` and returns `true` when the subscriber has already received that template.
+- `subscriber_field_exists` requires `field` and returns `true` when the attribute exists and is non-empty on the subscriber profile.
+- `subscriber_field_equals` requires `field` and `value` and returns `true` when the profile attribute matches `value`.
 
-### Choice vs Condition
+### Choose between choice and condition
 
-|                  | Choice                                                       | Condition                                                     |
-| ---------------- | ------------------------------------------------------------ | ------------------------------------------------------------- |
-| **Evaluated by** | Step Functions (native)                                      | Lambda (CheckConditionFn)                                     |
-| **Data source**  | Execution input (event payload)                              | DynamoDB (live query)                                         |
-| **Cost**         | State transition only                                        | Lambda invocation + DynamoDB read                             |
-| **Use when**     | Branching on subscriber attributes from the triggering event | Checking send history or profile changes after sequence start |
+| Aspect       | `choice`                                                     | `condition`                                                   |
+| ------------ | ------------------------------------------------------------ | ------------------------------------------------------------- |
+| Evaluated by | Step Functions natively                                      | `CheckConditionFn` Lambda                                     |
+| Data source  | Execution input (trigger event payload)                      | DynamoDB (live query)                                         |
+| Cost         | State transition only                                        | Lambda invocation and DynamoDB read                           |
+| Use when     | Branching on subscriber attributes from the triggering event | Checking send history or profile changes after sequence start |
 
 ## Fire-and-forget events
 
-Optional one-off emails triggered by events during a sequence's lifetime:
+Add an `events` array to send one-off emails triggered by events without creating a Step Functions execution:
 
 ```typescript
 events: [
@@ -141,11 +156,11 @@ events: [
 ],
 ```
 
-These create separate EventBridge rules that invoke SendEmailFn directly (no Step Functions). The email is sent immediately when the event fires.
+CDK creates an EventBridge rule for each entry that invokes `SendEmailFn` directly.
 
 ## Exit events
 
-Remove a subscriber from a sequence when a specific event fires. This uses EventBridge rules that route to SequenceExitFn, which stops the Step Functions execution.
+Add an `exitOn` array to remove a subscriber from a sequence when a specific event fires. CDK routes matching EventBridge events to `SequenceExitFn`, which stops the active Step Functions execution and deletes both execution rows:
 
 ```typescript
 exitOn: [
@@ -159,11 +174,9 @@ exitOn: [
 ],
 ```
 
-Exit events are optional per sequence. When the matching EventBridge event fires, the subscriber's active execution for this sequence is stopped and the execution record is deleted.
+### Stop a sequence on reply
 
-### Stopping on reply
-
-If [inbound reply tracking](/docs/events#inbound-reply-tracking) is enabled, sequences can stop when a subscriber replies:
+When [inbound reply tracking](/docs/events#inbound-reply-tracking) is enabled, add `email.replied` to `exitOn` so a sequence stops as soon as a subscriber replies:
 
 ```typescript
 exitOn: [
@@ -177,15 +190,13 @@ exitOn: [
 ],
 ```
 
-This is useful for cold outreach sequences - when someone replies, you probably want to stop the automated emails and handle the conversation manually. Onboarding sequences typically omit this.
+This pattern fits outreach sequences where a human takes over after a reply. To receive replies in your own inbox, also set `forwardRepliesTo` on `sender`. See [Forward replies to your inbox](/docs/events#forward-replies-to-your-inbox).
 
-To also receive replies in your real inbox, add `forwardRepliesTo` to your sender config. See [Forwarding replies to your inbox](/docs/events#forwarding-replies-to-your-inbox) for details.
+## Disable List-Unsubscribe headers
 
-## Disabling List-Unsubscribe headers
+By default, marketing emails include `List-Unsubscribe` and `List-Unsubscribe-Post` headers for one-click unsubscribe. Some inbox providers treat those headers as a bulk-mail signal, especially for new sending domains.
 
-By default, every email includes `List-Unsubscribe` and `List-Unsubscribe-Post` headers for one-click unsubscribe. Gmail and other providers use these headers to identify bulk/marketing mail and may filter more aggressively — especially from new domains with little sending reputation.
-
-For cold outreach sequences where emails should appear personal rather than automated, disable these headers by setting `listUnsubscribe: false` in your sender config:
+To omit those headers on a specific sequence (for example, personal outreach), set `listUnsubscribe: false` in `sender`:
 
 ```typescript
 sender: {
@@ -195,11 +206,11 @@ sender: {
 },
 ```
 
-The `{{ unsubscribeUrl }}` template variable is still available when headers are disabled, so you can include an unsubscribe link in the email body if needed.
+The `{{ unsubscribeUrl }}` template variable remains available even when the headers are disabled.
 
 ## A/B testing
 
-Send steps support `variants` for A/B testing different subjects, headings, and content. Instead of a single `templateKey` and `subject`, provide an array of variants:
+Send steps accept a `variants` array instead of a single `templateKey` and `subject`:
 
 ```typescript
 steps: [
@@ -221,56 +232,42 @@ steps: [
 ];
 ```
 
-### How variant assignment works
+### Deterministic variant assignment
 
-Variant selection is **deterministic** — a SHA-256 hash of `email + sequenceId` picks the variant index. This means:
+`SendEmailFn` hashes `email + sequenceId` with SHA-256 to choose the variant index. Every subscriber gets the same variant across all steps in a sequence, different sequences assign variants independently, and DynamoDB stores no extra variant state.
 
-- The same subscriber always gets the same variant across all steps in a sequence
-- Different sequences get independent randomization
-- No extra storage or state is needed
+### Track variant results
 
-### Tracking results
+Because each variant has its own `templateKey`, SES tags each email with that variant key and `EngagementHandlerFn` writes it to the events table. Query `TemplateIndex` (or call `get_template_events` in MCP) for each variant key to compare deliveries, opens, clicks, and bounces.
 
-Each variant uses a distinct `templateKey`, so engagement stats (opens, clicks, bounces) are automatically tracked per variant through the existing pipeline:
+### Variant validation rules
 
-1. SES tags each email with the variant's `templateKey` via custom headers
-2. EngagementHandlerFn writes events to the Events table with that `templateKey`
-3. Query the `TemplateIndex` GSI to compare metrics across variants
-
-For example, to compare open rates between `onboarding/welcome-a` and `onboarding/welcome-b`, query the Events table's `TemplateIndex` GSI for each template key and filter by `eventType = "open"`.
-
-### Validation rules
-
-- A send step must have either `templateKey` + `subject` OR `variants` (not both)
-- `variants` must have at least 2 entries
-- Each variant must specify both `templateKey` and `subject`
+- A send step must specify either `templateKey` and `subject` or `variants`, never both.
+- `variants` must contain at least 2 entries.
+- Each variant must include both `templateKey` and `subject`.
 
 ## Auto-discovery
 
-CDK scans `sequences/*/sequence.config.ts` at deploy time. You never need to manually register a sequence - just create the folder and deploy. The CDK constructs automatically:
-
-1. Create a Step Functions state machine from the config
-2. Create EventBridge rules for the trigger and any fire-and-forget events
-3. Upload rendered HTML templates to S3
+At deploy time, CDK scans `sequences/*/sequence.config.ts`. Creating a sequence directory and running `pnpm build && pnpm synth && pnpm cdk:deploy` automatically creates the Step Functions state machine, creates the EventBridge rules, and uploads rendered templates to S3.
 
 ## Execution lifecycle
 
-1. **Event arrives** → EventBridge matches `detailType` → starts Step Functions execution
-2. **Register** → SendEmailFn upserts subscriber profile, checks `unsubscribed`/`suppressed` flags, records the active execution. The execution is recorded as **two transactional rows**: a subscriber-side row (`PK = SUB#email, SK = EXEC#sequenceId`) and an inverted sequence-side row (`PK = EXEC#sequenceId, SK = SUB#email`). The two writes are wrapped in a `TransactWriteItemsCommand` so they always succeed or fail together. If the subscriber is unsubscribed or suppressed, registration throws and the execution fails immediately.
-3. **Steps execute** → Send/wait/choice/condition steps run in order
-4. **Complete** → SendEmailFn deletes both execution rows transactionally
-5. **Timeout** → If the execution exceeds `timeoutMinutes`, Step Functions stops it
+1. **Event arrives.** EventBridge matches `detailType` and starts a Step Functions execution.
+2. **Register.** `SendEmailFn` upserts the subscriber profile and checks the `unsubscribed` and `suppressed` flags. It then writes two execution rows inside one `TransactWriteItemsCommand`: a subscriber-side row (`PK = SUB#email`, `SK = EXEC#sequenceId`) and an inverted sequence-side row (`PK = EXEC#sequenceId`, `SK = SUB#email`). If the subscriber is suppressed (or unsubscribed on a non-transactional sequence), registration throws and the execution stops immediately.
+3. **Steps run.** Step Functions executes `send`, `wait`, `choice`, and `condition` steps in order.
+4. **Complete.** `SendEmailFn` deletes both execution rows transactionally when the sequence finishes.
+5. **Timeout.** If an execution exceeds `timeoutMinutes`, Step Functions terminates it.
 
-If a subscriber is already in an active execution of the same sequence, the old execution is stopped and replaced with the new one.
+If the same sequence triggers again while a subscriber already has an active run, `SendEmailFn` stops the older execution and replaces it with the new one.
 
-The inverted sequence-side row powers the [`list_sequence_subscribers` MCP tool](/docs/mcp-server#sequences) and the [`/inspect-sequence` skill](/docs/skills#inspect-sequence), which answer "who is currently in sequence X?" with a single Query — no GSI, no scan. See the [DynamoDB schema docs](/docs/dynamo-schema#main-table) for the row shapes.
+The inverted sequence-side row powers the [`list_sequence_subscribers` MCP tool](/docs/mcp-server#sequences-3) and the [`/inspect-sequence` skill](/docs/skills#inspect-sequence) with a single DynamoDB Query. See [DynamoDB schema](/docs/dynamo-schema#main-table) for exact item shapes.
 
-## Visualizing sequences
+## Visualize sequences
 
-Generate a Mermaid flowchart diagram of any sequence:
+Generate a Mermaid flowchart diagram for any sequence:
 
 ```bash
 pnpm diagram onboarding
 ```
 
-Outputs `build/onboarding/diagrams/diagram.mmd` and `diagram.png`.
+This command writes `build/onboarding/diagrams/diagram.mmd` and `diagram.png`.

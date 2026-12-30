@@ -1,13 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveAiConfigFromEnv } from "@mailshot/ai";
+import { MailshotAdmin, findEnvFile, type MailshotAdminConfig } from "@mailshot/sdk/admin";
 import {
-  MailshotAdmin,
-  findEnvFile,
-  parseEnvFile,
-  type MailshotAdminConfig,
-} from "@mailshot/sdk/admin";
-import type { AiProviderConfig, AiProviderId } from "@mailshot/shared";
+  AI_PROVIDER_IDS,
+  parseEnvContent,
+  type AiProviderConfig,
+  type AiProviderId,
+} from "@mailshot/shared";
 
 export type StudioMode = "local" | "cloud";
 
@@ -18,13 +18,7 @@ export interface TryGetAdminResult {
   error?: string;
 }
 
-const VALID_AI_PROVIDERS = new Set<AiProviderId>([
-  "anthropic",
-  "bedrock",
-  "openai",
-  "google",
-  "openai-compatible",
-]);
+const VALID_AI_PROVIDERS = new Set<AiProviderId>(AI_PROVIDER_IDS);
 
 /**
  * Locate the user's Mailshot project directory when running in local mode.
@@ -78,7 +72,7 @@ export function getStudioEnv(): Record<string, string> {
   const envPath = projectDir ? path.join(projectDir, ".env") : findEnvFile(process.cwd());
 
   if (envPath && fs.existsSync(envPath)) {
-    Object.assign(merged, parseEnvFile(envPath));
+    Object.assign(merged, parseEnvContent(fs.readFileSync(envPath, "utf-8")));
   }
 
   for (const [key, value] of Object.entries(process.env)) {

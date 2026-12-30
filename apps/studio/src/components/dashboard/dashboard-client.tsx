@@ -62,7 +62,8 @@ function getBroadcastStatusMeta(status: BroadcastStatus | undefined): {
   label: string;
   tone: BadgeTone;
 } {
-  switch (status) {
+  const resolved: BroadcastStatus = status ?? "sent";
+  switch (resolved) {
     case "scheduled":
       return { label: "Scheduled", tone: "accent" };
     case "sending":
@@ -72,8 +73,11 @@ function getBroadcastStatusMeta(status: BroadcastStatus | undefined): {
     case "draft":
       return { label: "Draft", tone: "neutral" };
     case "sent":
-    default:
       return { label: "Sent", tone: "success" };
+    default: {
+      const _exhaustive: never = resolved;
+      return _exhaustive;
+    }
   }
 }
 
@@ -395,7 +399,6 @@ export function DashboardClient() {
           aria-label="Deliverability and infrastructure health"
           className="grid grid-cols-1 gap-5 pb-6 hairline-b sm:grid-cols-2 lg:grid-cols-4"
         >
-          {/* SES Access */}
           <div className="flex min-w-0 flex-col gap-1.5">
             <p className="text-xs font-medium text-content-tertiary">SES access</p>
             <div className="flex flex-wrap items-center gap-2">
@@ -424,7 +427,6 @@ export function DashboardClient() {
             </p>
           </div>
 
-          {/* 24h Send Quota */}
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <p className="text-xs font-medium text-content-tertiary">24h send quota</p>
@@ -455,7 +457,6 @@ export function DashboardClient() {
             </div>
           </div>
 
-          {/* Bounce & Complaint Rates */}
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex items-center gap-1">
               <p className="text-xs font-medium text-content-tertiary">Deliverability health</p>
@@ -478,7 +479,6 @@ export function DashboardClient() {
             </div>
           </div>
 
-          {/* CloudFormation Stack */}
           <div className="flex min-w-0 flex-col gap-1.5">
             <p className="text-xs font-medium text-content-tertiary">CloudFormation stack</p>
             <div className="flex flex-wrap items-center gap-2">
@@ -499,9 +499,7 @@ export function DashboardClient() {
         </section>
       )}
 
-      {/* Asymmetric two-column content area */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1.45fr_1fr]">
-        {/* Left column: Sparkline + Active workflows hairline list */}
         <div className="flex min-w-0 flex-col gap-8">
           {dashboard.configured && <DeliverySparkline data={dashboard.timeSeries} />}
 
@@ -644,7 +642,6 @@ export function DashboardClient() {
           </section>
         </div>
 
-        {/* Right column: Recent broadcasts + Quick links */}
         <div className="flex min-w-0 flex-col gap-8">
           <section aria-label="Recent broadcasts" className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">

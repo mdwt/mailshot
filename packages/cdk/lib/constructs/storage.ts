@@ -31,7 +31,6 @@ export class StorageConstruct extends Construct {
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     });
 
-    // ── Events table (engagement tracking) ─────────────────────────────
     this.eventsTable = new dynamodb.Table(this, "EventsTable", {
       tableName: props.eventsTableName,
       partitionKey: { name: "PK", type: dynamodb.AttributeType.STRING },
@@ -63,7 +62,6 @@ export class StorageConstruct extends Construct {
       encryption: s3.BucketEncryption.S3_MANAGED,
     });
 
-    // Deploy rendered templates from build/<sequenceId>/templates/ directories
     for (const seqId of props.sequenceIds) {
       new s3deploy.BucketDeployment(this, `DeployTemplates-${seqId}`, {
         sources: [s3deploy.Source.asset(path.join(props.templateBuildDir, seqId, "templates"))],

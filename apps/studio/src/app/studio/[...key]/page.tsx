@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { loadStudioInitialData } from "../_lib/load-studio-initial-data";
 import { StudioWorkbench } from "@/components/studio/studio-workbench";
+import { parseSafeTemplateKey } from "@/lib/local-templates";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +12,7 @@ export async function generateMetadata({
   params: Promise<{ key: string[] }>;
 }): Promise<Metadata> {
   const { key } = await params;
-  const templateKey = key.map((seg) => decodeURIComponent(seg)).join("/");
+  const templateKey = parseSafeTemplateKey(key);
   return {
     title: templateKey ? `${templateKey} — Email studio` : "Email studio",
   };
@@ -22,12 +24,11 @@ export default async function StudioTemplatePage({
   params: Promise<{ key: string[] }>;
 }) {
   const { key } = await params;
-  const templateKey = key
-    .map((seg) => decodeURIComponent(seg).trim())
-    .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
-    .join("/")
-    .replace(/\.(html|txt|email\.json)$/i, "");
+  const templateKey = parseSafeTemplateKey(key);
+  if (!templateKey) {
+    notFound();
+  }
 
-  const initialData = await loadStudioInitialData(templateKey || undefined);
+  const initialData = await loadStudioInitialData(templateKey);
   return <StudioWorkbench initialData={initialData} />;
 }

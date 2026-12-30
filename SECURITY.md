@@ -1,51 +1,51 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
 | Version | Supported |
 | ------- | --------- |
-| 0.x.x   | Yes       |
+| 1.x.x   | Yes       |
 
-## Reporting a Vulnerability
+## Report a vulnerability
 
-If you discover a security vulnerability in Mailshot, please report it responsibly.
+Report security vulnerabilities privately. **Do not open a public GitHub issue for security vulnerabilities.**
 
-**Do not open a public GitHub issue for security vulnerabilities.**
+Use one of these channels:
 
-Instead, use one of these methods:
-
-1. **GitHub Private Vulnerability Reporting** - Use the [Security tab](https://github.com/mdwt/mailshot/security/advisories/new) to submit a private advisory directly on GitHub.
-2. **Email** - Send details to **meiringdewet1@gmail.com**.
+1. **GitHub Private Vulnerability Reporting.** Submit a private advisory through the [GitHub Security tab](https://github.com/mdwt/mailshot/security/advisories/new).
+2. **Email.** Send details to `meiringdewet1@gmail.com`.
 
 ### What to include
 
 - Description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Suggested fix (if any)
+- Steps to reproduce the issue
+- Potential security impact
+- Suggested fix, if you have one
 
 ### What to expect
 
-- **Acknowledgment** within 48 hours of your report
-- **Status update** within 7 days with an assessment and remediation plan
-- **Public disclosure** via GitHub Security Advisory after a fix is released
+- **Acknowledgment.** Within 48 hours of your report.
+- **Status update.** Within 7 days, with an assessment and remediation plan.
+- **Public disclosure.** Published through a GitHub Security Advisory after a fix ships.
 
-## Security Considerations
+## Security architecture
 
-Mailshot is a serverless email sequencing framework deployed on AWS. Key areas of security concern include:
+Mailshot runs inside your own AWS account and includes a local web studio (`@mailshot/studio`). Review these security boundaries before deploying.
 
-- **Unsubscribe tokens** - HMAC-SHA256 signed with a secret key stored in SSM Parameter Store, with 90-day expiry
-- **Unsubscribe endpoint** - Unauthenticated Lambda Function URL; token validation is the sole access control
-- **SES sending** - Ensure SES is configured in production mode (not sandbox) with appropriate sending limits
-- **DynamoDB access** - All subscriber data (email, attributes) is stored in a single table; IAM policies should follow least privilege
-- **SSM Parameter Store** - Contains all runtime configuration including secrets; restrict access to deployment roles and Lambda execution roles
-- **S3 template bucket** - Contains rendered HTML templates; should not be publicly accessible
-- **EventBridge** - Custom event bus should restrict which sources can publish events
+- **Unsubscribe tokens.** `SendEmailFn` signs tokens with HMAC-SHA256 using `UNSUBSCRIBE_SECRET` from Lambda environment variables (populated from `.env` at deploy time). `UnsubscribeFn` verifies signatures in constant time with `crypto.timingSafeEqual`. Tokens do not expire so subscribers and email clients can opt out from any past email. For high-security deployments, store `UNSUBSCRIBE_SECRET` in AWS Secrets Manager or encrypt it with AWS KMS rather than a plain `.env` file.
+- **Unsubscribe endpoint.** `UnsubscribeFn` exposes an unauthenticated Lambda Function URL, where HMAC signature validation is the access control. `GET` renders a confirmation form so automated email link scanners cannot unsubscribe recipients. `POST` executes the opt-out for both confirmation form submissions and RFC 8058 one-click `List-Unsubscribe-Post` requests. Responses set `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and a restrictive `Content-Security-Policy` header.
+- **Transactional sequences.** Sequences marked `transactional: true` omit `List-Unsubscribe` and `List-Unsubscribe-Post` headers and bypass marketing opt-out. Bounce and complaint suppression always remains enforced.
+- **SES sending.** Move Amazon SES out of sandbox mode for production traffic and configure sending quotas, DKIM, SPF, and DMARC for your domain.
+- **DynamoDB access.** Subscriber profiles and attributes live in one DynamoDB table, and engagement events live in a second table. Restrict IAM policies for operators and applications to least privilege.
+- **S3 template bucket.** CDK creates the template bucket with `BlockPublicAccess.BLOCK_ALL` so rendered HTML templates stay private.
+- **EventBridge.** Restrict `events:PutEvents` on the custom event bus to the application roles that publish subscriber and sequence events.
+- **Mailshot Studio local security.** Local Studio binds to `127.0.0.1` by default (loopback only, with opt-in `--hostname`). A middleware guard enforces a `Host` allowlist and same-origin CSRF checks (`Origin` or `Sec-Fetch-Site`) on mutating routes. The AI chat route ignores client-supplied `baseUrl` overrides so server API keys cannot leak to arbitrary hosts. Template loaders enforce strict path containment within `build/` and `sequences/`. Media uploads inspect image magic bytes and reject SVG (`image/svg+xml`).
 
-## Best Practices for Deployers
+## Best practices for deployers
 
-- Rotate the unsubscribe HMAC secret periodically
-- Enable AWS CloudTrail for audit logging
-- Use a dedicated AWS account or at minimum a dedicated IAM role for Mailshot resources
-- Review SES bounce and complaint rates to maintain sender reputation
-- Keep dependencies up to date - run `pnpm audit` regularly
+- Use a strong random value for `UNSUBSCRIBE_SECRET`, and move it to AWS Secrets Manager or KMS in high-security environments.
+- Enable AWS CloudTrail for account-wide audit logging.
+- Deploy Mailshot in a dedicated AWS account or under a dedicated IAM role with least-privilege permissions.
+- Monitor SES bounce and complaint rates to protect sender reputation.
+- Keep Mailshot Studio bound to `127.0.0.1` during local development, and place cloud deployments behind authentication.
+- Run `pnpm audit` regularly and keep dependencies up to date.

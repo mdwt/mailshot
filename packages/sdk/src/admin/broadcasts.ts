@@ -14,7 +14,13 @@ import {
   DeleteScheduleCommand,
 } from "@aws-sdk/client-scheduler";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { BROADCAST_PK, broadcastSK, statsPK, STATS_COUNTERS_SK } from "@mailshot/shared";
+import {
+  BROADCAST_PK,
+  broadcastSK,
+  statsPK,
+  STATS_COUNTERS_SK,
+  emptyCounters,
+} from "@mailshot/shared";
 import type {
   BroadcastInput,
   BroadcastRecord,
@@ -55,18 +61,6 @@ const COUNTER_FIELDS = [
   "replyCount",
   "unsubscribeCount",
 ] as const;
-
-function emptyCounters(): SequenceStatsCounters {
-  return {
-    deliveryCount: 0,
-    openCount: 0,
-    clickCount: 0,
-    bounceCount: 0,
-    complaintCount: 0,
-    replyCount: 0,
-    unsubscribeCount: 0,
-  };
-}
 
 function pickCounters(item: Record<string, unknown>): SequenceStatsCounters {
   const out = emptyCounters();
@@ -229,15 +223,29 @@ export class BroadcastsService {
       }
     }
 
-    await this.dynamo.send(
-      new UpdateItemCommand({
-        TableName: this.config.tableName,
-        Key: marshall({ PK: BROADCAST_PK, SK: existing.SK }),
-        UpdateExpression: "SET #status = :cancelled",
-        ExpressionAttributeNames: { "#status": "status" },
-        ExpressionAttributeValues: marshall({ ":cancelled": "cancelled" }),
-      }),
-    );
+    try {
+      await this.dynamo.send(
+        new UpdateItemCommand({
+          TableName: this.config.tableName,
+          Key: marshall({ PK: BROADCAST_PK, SK: existing.SK }),
+          UpdateExpression: "SET #status = :cancelled",
+          ConditionExpression: "#status = :scheduled",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: marshall({
+            ":cancelled": "cancelled",
+            ":scheduled": "scheduled",
+          }),
+        }),
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name === "ConditionalCheckFailedException") {
+        throw new Error(
+          `Broadcast ${broadcastId} is no longer scheduled and could not be cancelled`,
+          { cause: err },
+        );
+      }
+      throw err;
+    }
 
     return { cancelled: true, broadcastId };
   }

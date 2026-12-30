@@ -352,7 +352,6 @@ export function createHeaderComponents(theme: EmailBrandTheme) {
 
     AnnouncementBar,
 
-    // Backward-compatible alias
     AnnouncementBanner: ({ props }: { props: AnnouncementBarProps }) => (
       <AnnouncementBar props={{ ...props, tone: props.tone ?? "subtle" }} />
     ),

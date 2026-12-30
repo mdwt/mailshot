@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { BroadcastFilters } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { errorJson } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
@@ -21,18 +22,6 @@ function parseLimit(raw: string | null): number {
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < 1) return 20;
   return Math.min(parsed, 100);
-}
-
-function errorResponse(err: unknown, context: string, status = 500) {
-  const friendly = toFriendlyError(err, context);
-  return NextResponse.json(
-    {
-      title: friendly.title,
-      error: friendly.message,
-      ...(friendly.action ? { action: friendly.action } : {}),
-    },
-    { status },
-  );
 }
 
 const senderSchema = z.object({
@@ -135,7 +124,7 @@ export async function GET(request: Request) {
     ]);
 
     if (pageRes.status === "rejected") {
-      return errorResponse(pageRes.reason, "load broadcasts", 500);
+      return errorJson(pageRes.reason, "load broadcasts", 500);
     }
 
     const warnings: string[] = [];
@@ -161,21 +150,21 @@ export async function GET(request: Request) {
       ...(warnings.length > 0 ? { warnings } : {}),
     });
   } catch (err) {
-    return errorResponse(err, "load broadcasts", 500);
+    return errorJson(err, "load broadcasts", 500);
   }
 }
 
 export async function POST(request: Request) {
   const { admin, error } = tryGetAdmin();
   if (!admin) {
-    return errorResponse(error ?? "AWS stack is not configured.", "send a broadcast", 400);
+    return errorJson(error ?? "AWS stack is not configured.", "send a broadcast", 400);
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return errorResponse("Invalid request body.", "process the broadcast", 400);
+    return errorJson("Invalid request body.", "process the broadcast", 400);
   }
 
   const parsed = postBroadcastSchema.safeParse(body);
@@ -226,7 +215,7 @@ export async function POST(request: Request) {
     }
 
     if (!scheduledAt) {
-      return errorResponse(
+      return errorJson(
         "Choose a valid date and time before scheduling a broadcast.",
         "schedule the broadcast",
         400,
@@ -235,10 +224,10 @@ export async function POST(request: Request) {
 
     const scheduledDate = new Date(scheduledAt);
     if (Number.isNaN(scheduledDate.getTime())) {
-      return errorResponse("The selected schedule time is invalid.", "schedule the broadcast", 400);
+      return errorJson("The selected schedule time is invalid.", "schedule the broadcast", 400);
     }
     if (scheduledDate.getTime() <= Date.now() + 30_000) {
-      return errorResponse(
+      return errorJson(
         "Scheduled time must be at least 1 minute in the future.",
         "schedule the broadcast",
         400,
@@ -261,6 +250,6 @@ export async function POST(request: Request) {
         : action === "schedule"
           ? "schedule the broadcast"
           : "send the broadcast";
-    return errorResponse(err, context, 500);
+    return errorJson(err, context, 500);
   }
 }

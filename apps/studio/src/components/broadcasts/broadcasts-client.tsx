@@ -95,7 +95,8 @@ function getBroadcastStatusMeta(status?: BroadcastStatus): {
   label: string;
   tone: BadgeTone;
 } {
-  switch (status) {
+  const resolved: BroadcastStatus = status ?? "sent";
+  switch (resolved) {
     case "scheduled":
       return { label: "Scheduled", tone: "accent" };
     case "cancelled":
@@ -105,8 +106,11 @@ function getBroadcastStatusMeta(status?: BroadcastStatus): {
     case "draft":
       return { label: "Draft", tone: "neutral" };
     case "sent":
-    default:
       return { label: "Sent", tone: "success" };
+    default: {
+      const _exhaustive: never = resolved;
+      return _exhaustive;
+    }
   }
 }
 
@@ -135,7 +139,6 @@ export function BroadcastsClient() {
   const searchParams = useSearchParams();
   const wantsCompose = searchParams.get("compose") === "1";
 
-  // Server-driven list state
   const [configured, setConfigured] = React.useState<boolean | null>(null);
   const [configError, setConfigError] = React.useState<string | undefined>();
   const [schedulerConfigured, setSchedulerConfigured] = React.useState(false);
@@ -151,7 +154,6 @@ export function BroadcastsClient() {
   const [isFetching, setIsFetching] = React.useState(false);
   const [fetchError, setFetchError] = React.useState<string | null>(null);
 
-  // Composer metadata (fetched only on initial mount or composer open)
   const [meta, setMeta] = React.useState<BroadcastMeta>({
     templates: [],
     tags: [],
@@ -161,7 +163,6 @@ export function BroadcastsClient() {
   const requestSeqRef = React.useRef(0);
   const autoOpenedComposeRef = React.useRef(false);
 
-  // Composer state
   const [composerOpen, setComposerOpen] = React.useState(false);
   const [subject, setSubject] = React.useState("");
   const [broadcastId, setBroadcastId] = React.useState("");
@@ -184,19 +185,16 @@ export function BroadcastsClient() {
   const [submitting, setSubmitting] = React.useState(false);
   const [composerError, setComposerError] = React.useState<string | null>(null);
 
-  // Campaign detail dialog state
   const [selectedBroadcastId, setSelectedBroadcastId] = React.useState<string | null>(null);
   const [detailData, setDetailData] = React.useState<BroadcastDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
 
-  // Cancel schedule confirmation dialog state
   const [cancelTarget, setCancelTarget] = React.useState<BroadcastWithStats | null>(null);
   const [cancelling, setCancelling] = React.useState(false);
 
   const pageIndex = cursorStack.length - 1;
   const activeCursor = cursorStack[pageIndex];
 
-  // Debounce server search
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery((prev) => {
@@ -312,7 +310,6 @@ export function BroadcastsClient() {
     [activeCursor, fetchBroadcasts, meta],
   );
 
-  // Auto-open composer when navigated with ?compose=1
   React.useEffect(() => {
     if (!wantsCompose || autoOpenedComposeRef.current) return;
     if (configured === true && !isInitialLoading) {
@@ -322,7 +319,6 @@ export function BroadcastsClient() {
     }
   }, [wantsCompose, configured, isInitialLoading, openComposer, meta, router]);
 
-  // Fill defaults when metadata arrives while composer is already open
   React.useEffect(() => {
     if (!composerOpen) return;
     if (!templateKey && meta.templates[0]?.templateKey) {
@@ -576,7 +572,6 @@ export function BroadcastsClient() {
     }
   };
 
-  // Page summary metrics
   const summaryStats = React.useMemo(() => {
     const shownCount = broadcasts.length;
     const scheduledCount = broadcasts.filter((b) => b.status === "scheduled").length;
@@ -782,7 +777,6 @@ export function BroadcastsClient() {
         />
       ) : (
         <>
-          {/* Borderless recessed summary well */}
           <div className="rounded-xl bg-surface-sunken/70 p-5">
             {isInitialLoading ? (
               <div className="grid grid-cols-2 gap-6 lg:grid-cols-4">
@@ -915,7 +909,6 @@ export function BroadcastsClient() {
         </>
       )}
 
-      {/* Broadcast Composer Dialog */}
       <Dialog open={composerOpen} onOpenChange={setComposerOpen}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
@@ -995,7 +988,6 @@ export function BroadcastsClient() {
               </div>
             </div>
 
-            {/* Sender details */}
             <div className="flex flex-col gap-3 pt-4 hairline-t">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-medium text-content-primary">Sender identity</p>
@@ -1063,11 +1055,9 @@ export function BroadcastsClient() {
               </div>
             </div>
 
-            {/* Audience filters */}
             <div className="flex flex-col gap-3 pt-4 hairline-t">
               <p className="text-sm font-medium text-content-primary">Audience filters</p>
 
-              {/* Multi-tag selector */}
               <div className="flex flex-col gap-2">
                 <Label htmlFor="bc-custom-tag" hint="Matches subscribers with all selected tags">
                   Tags
@@ -1142,7 +1132,6 @@ export function BroadcastsClient() {
                 </div>
               </div>
 
-              {/* Attribute key=value filters */}
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-content-primary">
@@ -1192,7 +1181,6 @@ export function BroadcastsClient() {
               </div>
             </div>
 
-            {/* Mandatory Dry Run in clean borderless recessed well */}
             <div className="flex flex-col gap-3 rounded-xl bg-surface-sunken/70 p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-sm font-medium text-content-primary">Audience dry run</p>
@@ -1227,7 +1215,6 @@ export function BroadcastsClient() {
               )}
             </div>
 
-            {/* Delivery timing */}
             <div className="flex flex-col gap-3 pt-4 hairline-t">
               <p className="text-sm font-medium text-content-primary">Delivery timing</p>
               <div
@@ -1370,7 +1357,6 @@ export function BroadcastsClient() {
         </DialogContent>
       </Dialog>
 
-      {/* Campaign Detail Dialog */}
       <Dialog
         open={selectedBroadcastId !== null}
         onOpenChange={(open) => {
@@ -1446,7 +1432,6 @@ export function BroadcastsClient() {
                 </div>
               </dl>
 
-              {/* Metadata */}
               <dl className="grid grid-cols-1 gap-3 rounded-xl bg-surface-sunken/70 p-4 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-xs font-medium text-content-tertiary">Template</dt>
@@ -1492,7 +1477,6 @@ export function BroadcastsClient() {
                 </div>
               </dl>
 
-              {/* Engagement Funnel */}
               <div className="flex flex-col gap-2">
                 <h3 className="text-sm font-medium text-content-primary">Engagement funnel</h3>
                 {detailData.funnel.length === 0 ? (
@@ -1556,7 +1540,6 @@ export function BroadcastsClient() {
         </DialogContent>
       </Dialog>
 
-      {/* Cancel Schedule Confirmation Dialog */}
       <Dialog
         open={cancelTarget !== null}
         onOpenChange={(open) => {

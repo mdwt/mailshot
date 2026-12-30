@@ -1,4 +1,4 @@
-import type { WaitStep } from "./types.js";
+import type { SequenceStatsCounters, WaitStep } from "./types.js";
 
 /**
  * Fixed system columns on DynamoDB subscriber PROFILE items.
@@ -15,6 +15,8 @@ export const SYSTEM_KEYS = new Set<string>([
   "updatedAt",
   "tags",
 ]);
+
+export const ENV_KEY_PATTERN = /^[A-Z0-9_]+$/;
 
 /**
  * Separate custom subscriber attributes from fixed system columns.
@@ -54,6 +56,99 @@ export function unpascalCase(pascal: string): string {
  */
 export function sequenceStateMachineName(stackName: string, sequenceId: string): string {
   return `${stackName}-${pascalCase(sequenceId)}Sequence`;
+}
+
+/**
+ * Format an RFC 5322 From header value, stripping CR/LF characters.
+ */
+export function formatFromAddress(fromName: string, fromEmail: string): string {
+  const cleanEmail = fromEmail.replace(/[\r\n]/g, "").trim();
+  const cleanName = fromName.replace(/[\r\n]/g, "").trim();
+  if (!cleanName) return cleanEmail;
+  if (/[",<>@;:\\[\]]/.test(cleanName)) {
+    const escaped = cleanName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return `"${escaped}" <${cleanEmail}>`;
+  }
+  return `${cleanName} <${cleanEmail}>`;
+}
+
+/**
+ * Return zero-initialized engagement counters.
+ */
+export function emptyCounters(): Required<SequenceStatsCounters> {
+  return {
+    deliveryCount: 0,
+    openCount: 0,
+    clickCount: 0,
+    bounceCount: 0,
+    complaintCount: 0,
+    replyCount: 0,
+    unsubscribeCount: 0,
+  };
+}
+
+/**
+ * Parse a strictly positive base-10 integer string, returning undefined for missing or invalid values.
+ */
+export function parsePositiveInt(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return undefined;
+  return parsed;
+}
+
+/**
+ * Validate a .env variable key name.
+ */
+export function isValidEnvKey(key: string): boolean {
+  return ENV_KEY_PATTERN.test(key);
+}
+
+/**
+ * Format a .env value so that it roundtrips cleanly through parseEnvContent.
+ */
+export function formatEnvValue(value: string): string {
+  if (value === "" || /[\s#"'\\\r\n]/.test(value)) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
+/**
+ * Parse .env file text into a key-value record with symmetric quote unescaping.
+ */
+export function parseEnvContent(content: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const idx = trimmed.indexOf("=");
+    if (idx === -1) continue;
+    const key = trimmed.slice(0, idx).trim();
+    if (!key) continue;
+    const rawValue = trimmed.slice(idx + 1).trim();
+    if (rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2) {
+      try {
+        const parsed: unknown = JSON.parse(rawValue);
+        env[key] = typeof parsed === "string" ? parsed : rawValue.slice(1, -1);
+      } catch {
+        env[key] = rawValue
+          .slice(1, -1)
+          .replace(/\\n/g, "\n")
+          .replace(/\\r/g, "\r")
+          .replace(/\\t/g, "\t")
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, "\\");
+      }
+    } else if (rawValue.startsWith("'") && rawValue.endsWith("'") && rawValue.length >= 2) {
+      env[key] = rawValue.slice(1, -1);
+    } else {
+      env[key] = rawValue;
+    }
+  }
+  return env;
 }
 
 /**

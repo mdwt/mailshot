@@ -1,4 +1,4 @@
-import type { AiProviderConfig, AiProviderId } from "@mailshot/shared";
+import { AI_PROVIDER_IDS, type AiProviderConfig, type AiProviderId } from "@mailshot/shared";
 import { AiAdapterRegistry } from "./port.js";
 import { anthropicAdapter } from "./adapters/anthropic.js";
 import { bedrockAdapter } from "./adapters/bedrock.js";
@@ -15,25 +15,24 @@ export function createDefaultAiRegistry(): AiAdapterRegistry {
     .register(openaiCompatibleAdapter);
 }
 
-const VALID_PROVIDERS = new Set<AiProviderId>([
-  "anthropic",
-  "bedrock",
-  "openai",
-  "google",
-  "openai-compatible",
-]);
+const VALID_PROVIDERS: ReadonlySet<string> = new Set(AI_PROVIDER_IDS);
+
+function isAiProviderId(value: string): value is AiProviderId {
+  return VALID_PROVIDERS.has(value);
+}
 
 /**
  * Resolve AiProviderConfig from environment variables with optional runtime overrides.
- * Defaults to Anthropic when ANTHROPIC_API_KEY is present, otherwise AWS Bedrock if AWS_REGION is set.
+ * Auto-detects provider in order: anthropic (ANTHROPIC_API_KEY), openai (OPENAI_API_KEY),
+ * google (GOOGLE_GENERATIVE_AI_API_KEY), openai-compatible (AI_BASE_URL), then bedrock.
  */
 export function resolveAiConfigFromEnv(overrides?: Partial<AiProviderConfig>): AiProviderConfig {
   const registry = createDefaultAiRegistry();
 
   const rawProvider = overrides?.provider ?? process.env.AI_PROVIDER;
   let provider: AiProviderId;
-  if (rawProvider && VALID_PROVIDERS.has(rawProvider as AiProviderId)) {
-    provider = rawProvider as AiProviderId;
+  if (rawProvider && isAiProviderId(rawProvider)) {
+    provider = rawProvider;
   } else if (process.env.ANTHROPIC_API_KEY) {
     provider = "anthropic";
   } else if (process.env.OPENAI_API_KEY) {

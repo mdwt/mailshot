@@ -38,6 +38,7 @@ import {
   type BroadcastFilters,
   type BroadcastStatus,
   type EmailEvent,
+  type EmailEventType,
 } from "@mailshot/shared";
 import { createLogger } from "./logger.js";
 import { syncTags } from "./tags.js";
@@ -49,8 +50,6 @@ const dynamo = new DynamoDBClient({});
 
 const MAX_BATCH_GET_ATTEMPTS = 5;
 const BATCH_GET_BACKOFF_BASE_MS = 25;
-
-// ── Subscriber profile ──────────────────────────────────────────────────────
 
 export async function getSubscriberProfile(
   tableName: string,
@@ -82,10 +81,10 @@ export async function upsertSubscriberProfile(
   const now = new Date().toISOString();
   const pk = subscriberPK(normalized);
   const rawAttrs = subscriber.attributes ?? {};
-  // Filter out system keys to avoid duplicate paths in the UpdateExpression
+  // Filter out system keys to avoid duplicate paths in the UpdateExpression, and skip undefined values.
   const attrs: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(rawAttrs)) {
-    if (!SYSTEM_KEYS.has(key)) {
+    if (!SYSTEM_KEYS.has(key) && value !== undefined) {
       attrs[key] = value;
     }
   }
@@ -95,7 +94,7 @@ export async function upsertSubscriberProfile(
     attributeCount: Object.keys(attrs).length,
   });
 
-  // Build SET expressions - never overwrite unsubscribed or suppressed
+  // Never overwrite unsubscribed or suppressed flags on upsert.
   const expressionParts = ["email = :email", "firstName = :firstName", "updatedAt = :updatedAt"];
   const expressionValues: Record<string, unknown> = {
     ":email": normalized,
@@ -107,11 +106,12 @@ export async function upsertSubscriberProfile(
 
   const expressionNames: Record<string, string> = {};
 
-  // Write each attribute as a top-level column
-  for (const [key, value] of Object.entries(attrs)) {
-    expressionParts.push(`#attr_${key} = :attr_${key}`);
-    expressionNames[`#attr_${key}`] = key;
-    expressionValues[`:attr_${key}`] = value;
+  const attrEntries = Object.entries(attrs);
+  for (let i = 0; i < attrEntries.length; i++) {
+    const [key, value] = attrEntries[i];
+    expressionParts.push(`#attr_${i} = :attr_${i}`);
+    expressionNames[`#attr_${i}`] = key;
+    expressionValues[`:attr_${i}`] = value;
   }
 
   await dynamo.send(
@@ -119,20 +119,17 @@ export async function upsertSubscriberProfile(
       TableName: tableName,
       Key: marshall({ PK: pk, SK: PROFILE_SK }),
       UpdateExpression: `SET ${expressionParts.join(", ")}, createdAt = if_not_exists(createdAt, :createdAt), unsubscribed = if_not_exists(unsubscribed, :defaultFalse), suppressed = if_not_exists(suppressed, :defaultFalse)`,
-      ExpressionAttributeValues: marshall(expressionValues),
+      ExpressionAttributeValues: marshall(expressionValues, { removeUndefinedValues: true }),
       ...(Object.keys(expressionNames).length > 0
         ? { ExpressionAttributeNames: expressionNames }
         : {}),
     }),
   );
 
-  // Sync tags if provided
   if (subscriber.tags && subscriber.tags.length > 0) {
     await syncTags(tableName, normalized, subscriber.tags);
   }
 }
-
-// ── Active executions ───────────────────────────────────────────────────────
 
 export async function getExecution(
   tableName: string,
@@ -268,8 +265,6 @@ export async function getAllExecutions(
   return executions;
 }
 
-// ── Send log ────────────────────────────────────────────────────────────────
-
 export async function writeSendLog(
   tableName: string,
   email: string,
@@ -369,8 +364,6 @@ export async function hasBeenSent(
   return false;
 }
 
-// ── Suppression ─────────────────────────────────────────────────────────────
-
 export async function writeSuppression(
   tableName: string,
   email: string,
@@ -429,8 +422,6 @@ export async function setProfileFlag(
   );
 }
 
-// ── Email events ───────────────────────────────────────────────────────────
-
 export async function writeEmailEvent(
   eventsTableName: string,
   params: Omit<EmailEvent, "PK" | "SK" | "ttl"> & {
@@ -461,11 +452,6 @@ export async function writeEmailEvent(
     }),
   );
 }
-
-// ── Tags (inverted index) ──────────────────────────────────────────────────
-
-// Tag mutations live in ./tags.ts; re-exported here for backwards compatibility.
-export { syncTags } from "./tags.js";
 
 export async function getSubscriberEmailsByTag(tableName: string, tag: string): Promise<string[]> {
   logger.debug("Querying subscribers by tag", { tag });
@@ -561,7 +547,6 @@ export async function scanActiveSubscribers(
   const subscribers: SubscriberProfile[] = [];
   let lastKey: Record<string, AttributeValue> | undefined;
 
-  // Build filter expression
   const filterParts = ["SK = :sk", "unsubscribed = :false", "suppressed = :false"];
   const expressionValues: Record<string, unknown> = {
     ":sk": PROFILE_SK,
@@ -570,11 +555,12 @@ export async function scanActiveSubscribers(
   const expressionNames: Record<string, string> = {};
 
   if (attributeFilters) {
-    for (const [key, value] of Object.entries(attributeFilters)) {
-      const safeKey = key.replace(/[^a-zA-Z0-9]/g, "_");
-      filterParts.push(`#flt_${safeKey} = :flt_${safeKey}`);
-      expressionNames[`#flt_${safeKey}`] = key;
-      expressionValues[`:flt_${safeKey}`] = value;
+    const entries = Object.entries(attributeFilters).filter(([, value]) => value !== undefined);
+    for (let i = 0; i < entries.length; i++) {
+      const [key, value] = entries[i];
+      filterParts.push(`#flt_${i} = :flt_${i}`);
+      expressionNames[`#flt_${i}`] = key;
+      expressionValues[`:flt_${i}`] = value;
     }
   }
 
@@ -583,7 +569,7 @@ export async function scanActiveSubscribers(
       new ScanCommand({
         TableName: tableName,
         FilterExpression: filterParts.join(" AND "),
-        ExpressionAttributeValues: marshall(expressionValues),
+        ExpressionAttributeValues: marshall(expressionValues, { removeUndefinedValues: true }),
         ...(Object.keys(expressionNames).length > 0
           ? { ExpressionAttributeNames: expressionNames }
           : {}),
@@ -600,8 +586,6 @@ export async function scanActiveSubscribers(
   logger.debug("Active subscribers found", { count: subscribers.length });
   return subscribers;
 }
-
-// ── Broadcast records ──────────────────────────────────────────────────────
 
 export async function writeBroadcastRecord(
   tableName: string,
@@ -702,9 +686,7 @@ export async function markScheduledBroadcastSent(
   return true;
 }
 
-// ── Stats counters (per sequence or broadcast) ─────────────────────────────
-
-const COUNTER_FIELD_BY_EVENT: Record<string, string> = {
+const COUNTER_FIELD_ENTRIES: Record<EmailEventType, string> = {
   delivery: "deliveryCount",
   open: "openCount",
   click: "clickCount",
@@ -714,12 +696,16 @@ const COUNTER_FIELD_BY_EVENT: Record<string, string> = {
   unsubscribe: "unsubscribeCount",
 };
 
+const COUNTER_FIELD_BY_EVENT: ReadonlyMap<string, string> = new Map(
+  Object.entries(COUNTER_FIELD_ENTRIES),
+);
+
 export async function incrementSequenceCounter(
   tableName: string,
   sequenceId: string,
   eventType: string,
 ): Promise<void> {
-  const field = COUNTER_FIELD_BY_EVENT[eventType];
+  const field = COUNTER_FIELD_BY_EVENT.get(eventType);
   if (!field) {
     logger.debug("Skipping counter for unknown event type", { eventType });
     return;

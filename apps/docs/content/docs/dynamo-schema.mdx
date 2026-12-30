@@ -1,13 +1,13 @@
 ---
-title: DynamoDB Schema
-description: Single-table DynamoDB design covering subscriber profiles, executions, send logs, tags, broadcasts, and engagement counters via inverted partner items.
+title: DynamoDB schema
+description: Single-table DynamoDB schema for profiles, executions, send logs, tags, broadcasts, stats counters, and brand config, plus the dedicated events table and GSIs.
 ---
 
-Two tables: a main table (single-table design) for all subscriber state, and an events table for engagement tracking.
+Mailshot uses two on-demand DynamoDB tables: a main table (single-table design) for subscriber state, broadcasts, counters, and configuration, and a dedicated events table for high-volume engagement tracking.
 
 ## Main table
 
-All items are keyed by subscriber email, sequence ID, tag name, broadcast partition, or stats partition. No GSIs - reverse lookups (e.g. "all subscribers in sequence X") are served by inverted partner items rather than indexes.
+Every item is keyed by subscriber email, sequence ID, tag name, broadcast partition, stats partition, or config partition. The main table defines no GSIs. Reverse lookups (such as all subscribers in a sequence or all subscribers with a tag) use inverted partner items.
 
 ### Key structure
 
@@ -17,25 +17,33 @@ All items are keyed by subscriber email, sequence ID, tag name, broadcast partit
 | `SUB#user@example.com` | `EXEC#onboarding`                               | Active execution (subscriber-side) |
 | `EXEC#onboarding`      | `SUB#user@example.com`                          | Active execution (sequence-side)   |
 | `SUB#user@example.com` | `SENT#2026-03-17T10:30:00.000Z`                 | Send log entry                     |
-| `SUB#user@example.com` | `SUPPRESSION`                                   | Suppression record                 |
+| `SUB#user@example.com` | `SUPPRESSION`                                   | Bounce or complaint suppression    |
 | `TAG#product-updates`  | `SUB#user@example.com`                          | Tag inverted index entry           |
 | `BROADCAST`            | `2026-04-02T10:00:00.000Z#product-update-april` | Broadcast record                   |
+| `STATS#onboarding`     | `COUNTERS`                                      | Sequence or broadcast counters     |
+| `CONFIG`               | `BRAND_THEME`                                   | Studio brand theme configuration   |
 
 ### Key helper functions
 
-The `@mailshot/shared` package exports these helpers:
+`@mailshot/shared` exports deterministic key builders and constants:
 
 ```typescript
-subscriberPK("user@example.com"); // → "SUB#user@example.com"
-executionSK("onboarding"); // → "EXEC#onboarding"
-sentSK("2026-03-17T10:30:00.000Z"); // → "SENT#2026-03-17T10:30:00.000Z"
-tagPK("product-updates"); // → "TAG#product-updates"
-broadcastSK("2026-04-02T10:00:00.000Z", "product-update-april"); // → "2026-04-02T10:00:00.000Z#product-update-april"
+subscriberPK("user@example.com"); // "SUB#user@example.com"
+executionSK("onboarding"); // "EXEC#onboarding"
+sentSK("2026-03-17T10:30:00.000Z"); // "SENT#2026-03-17T10:30:00.000Z"
+tagPK("product-updates"); // "TAG#product-updates"
+broadcastSK("2026-04-02T10:00:00.000Z", "product-update-april");
+// "2026-04-02T10:00:00.000Z#product-update-april"
+statsPK("onboarding"); // "STATS#onboarding"
+// STATS_COUNTERS_SK = "COUNTERS"
+// CONFIG_PK = "CONFIG", BRAND_THEME_SK = "BRAND_THEME"
+eventSK("2026-03-17T10:30:00.000Z", "delivery", "a1b2c3");
+// "EVT#2026-03-17T10:30:00.000Z#delivery#a1b2c3"
 ```
 
 ### Item schemas
 
-**PROFILE**
+#### `PROFILE`
 
 ```typescript
 {
@@ -43,9 +51,9 @@ broadcastSK("2026-04-02T10:00:00.000Z", "product-update-april"); // → "2026-04
   SK: "PROFILE",
   email: "user@example.com",
   firstName: "Jane",
-  platform: "kajabi",              // custom attributes are top-level columns
+  platform: "kajabi", // custom attributes live as top-level columns
   country: "ZA",
-  tags: ["product-updates", "beta-users"],  // string array for tag membership
+  tags: ["product-updates", "beta-users"],
   unsubscribed: false,
   suppressed: false,
   createdAt: "2026-03-01T00:00:00.000Z",
@@ -53,7 +61,7 @@ broadcastSK("2026-04-02T10:00:00.000Z", "product-update-april"); // → "2026-04
 }
 ```
 
-**EXEC#\<sequenceId\>** (subscriber-side)
+#### `EXEC#<sequenceId>` (subscriber-side)
 
 ```typescript
 {
@@ -62,12 +70,13 @@ broadcastSK("2026-04-02T10:00:00.000Z", "product-update-april"); // → "2026-04
   sequenceId: "onboarding",
   executionArn: "arn:aws:states:...",
   startedAt: "2026-03-01T00:00:00.000Z",
+  transactional: false, // optional; absent rows are treated as false (marketing)
 }
 ```
 
-**EXEC#\<sequenceId\>** (sequence-side, inverted partner)
+#### `EXEC#<sequenceId>` (sequence-side, inverted partner)
 
-Written transactionally alongside the subscriber-side row by `putExecution` and deleted together by `deleteExecution`. Lets you Query "who is currently in sequence X?" without a GSI or scan — same pattern as the [tag inverted index](#tag-items-inverted-index) below.
+`putExecution` writes this row transactionally alongside the subscriber-side row, and `deleteExecution` removes both together inside one `TransactWriteItemsCommand`. Because both writes share a transaction, the per-sequence view stays in sync with each subscriber's record.
 
 ```typescript
 {
@@ -76,40 +85,42 @@ Written transactionally alongside the subscriber-side row by `putExecution` and 
   email: "user@example.com",
   executionArn: "arn:aws:states:...",
   startedAt: "2026-03-01T00:00:00.000Z",
+  transactional: false, // optional; omitted on older rows
 }
 ```
 
-The two rows are kept consistent by wrapping every put and delete in a `TransactWriteItemsCommand` — ACID guarantees at the DynamoDB layer mean the inspector view can never drift out of sync with the subscriber's view. The MCP `list_sequence_subscribers` tool reads these rows directly via `Query(PK = "EXEC#<sequenceId>")`, and `list_sequences` derives `activeExecutionCount` per sequence via a `Select: COUNT` query against the same partition.
+`list_sequence_subscribers` reads this partition with `Query(PK = "EXEC#<sequenceId>")`, and `list_sequences` counts active runs with `Select: "COUNT"`.
 
-**SENT#\<timestamp\>**
+#### `SENT#<timestamp>`
 
 ```typescript
 {
   PK: "SUB#user@example.com",
   SK: "SENT#2026-03-17T10:30:00.000Z",
   templateKey: "onboarding/welcome",
-  subject: "Welcome!",
   sequenceId: "onboarding",
-  sentAt: "2026-03-17T10:30:00.000Z",
-  ttl: 1752710400, // optional, set via DATA_TTL_DAYS
+  subject: "Welcome!",
+  sesMessageId: "01000195...",
+  ttl: 1784246400, // optional, set via DATA_TTL_DAYS
 }
 ```
 
-**SUPPRESSION**
+#### `SUPPRESSION`
 
 ```typescript
 {
   PK: "SUB#user@example.com",
   SK: "SUPPRESSION",
-  type: "Permanent",     // or "Complaint"
-  reason: "General",
-  suppressedAt: "2026-03-17T10:30:00.000Z",
+  reason: "bounce", // "bounce" | "complaint"
+  bounceType: "Permanent", // present on bounce records
+  sesNotificationId: "01000195...",
+  recordedAt: "2026-03-17T10:30:00.000Z",
 }
 ```
 
 ### Tag items (inverted index)
 
-Tag items enable efficient queries like "give me all subscribers tagged `product-updates`". Each tag assignment creates one item:
+Each tag assigned to a subscriber creates one inverted index item so broadcasts can query all subscribers with a tag without scanning:
 
 ```typescript
 {
@@ -120,11 +131,11 @@ Tag items enable efficient queries like "give me all subscribers tagged `product
 }
 ```
 
-The inverted index is maintained automatically by `syncTags()` when a subscriber's tags are set via [subscribe events](/docs/subscribers#tags). The PROFILE item's `tags` array and the inverted index items are always kept in sync.
+`syncTags` and `TagsFn` keep these items in sync with the `tags` array on the subscriber's `PROFILE` item.
 
 ### Broadcast records
 
-Every broadcast writes a persistent log record:
+Every sent or scheduled broadcast writes a record under `PK = BROADCAST`, sorted by timestamp:
 
 ```typescript
 {
@@ -136,22 +147,22 @@ Every broadcast writes a persistent log record:
   sender: { fromEmail: "updates@example.com", fromName: "My SaaS" },
   filters: { tags: ["product-updates"], attributes: { plan: "pro" } },
   audienceSize: 342,
-
   sentAt: "2026-04-02T10:00:00.000Z",
+  status: "scheduled", // optional: "draft" | "scheduled" | "sending" | "sent" | "cancelled"
+  scheduledAt: "2026-04-02T10:00:00.000Z", // present on scheduled broadcasts
+  scheduleName: "ms-Mailshot-product-update-2026-04", // EventBridge Schedule name
 }
 ```
 
-All broadcasts share a single partition key (`BROADCAST`), with the SK sorted by timestamp. This means `list_broadcasts` is a simple Query with `ScanIndexForward: false` — most recent first, no scan. Written by BroadcastFn after resolving subscribers. Query via `get_broadcast` or `list_broadcasts` MCP tools.
-
-`audienceSize` is the count of subscribers resolved by the audience query at send time. It is **not** a delivery count — pre-send skips, SES failures, and bounces are tracked separately via the counters item below.
+`list_broadcasts` queries `PK = BROADCAST` with `ScanIndexForward: false` to return the newest broadcasts first. `audienceSize` is the subscriber count resolved at send time (or dry-run time for scheduled broadcasts), not a delivery count.
 
 ### Stats counters
 
-A separate counters item is updated by `EngagementHandlerFn` as SES delivery / open / click / bounce / complaint notifications arrive. The same item type is used for both broadcasts and sequences (broadcasts reuse `sequenceId = broadcastId`):
+`EngagementHandlerFn`, `ReplyHandlerFn`, and `UnsubscribeFn` increment atomic counters on `STATS#<sequenceId>` (broadcasts reuse `sequenceId = broadcastId`):
 
 ```typescript
 {
-  PK: "STATS#product-update-2026-04",  // STATS#<sequenceId>
+  PK: "STATS#product-update-2026-04",
   SK: "COUNTERS",
   sequenceId: "product-update-2026-04",
   deliveryCount: 338,
@@ -159,121 +170,146 @@ A separate counters item is updated by `EngagementHandlerFn` as SES delivery / o
   clickCount: 27,
   bounceCount: 4,
   complaintCount: 0,
+  replyCount: 3,
+  unsubscribeCount: 2,
   updatedAt: "2026-04-02T11:14:03.221Z",
 }
 ```
 
-Counters use atomic `UpdateItem ADD` so concurrent updates are safe. They are **eventually consistent** — the `EmailEvents` table is the source of truth, and counter writes are best-effort (a failed counter update is logged but does not block the event write). `get_broadcast` and `list_broadcasts` automatically merge these counters into the records they return.
+Counter updates use atomic `UpdateItem ADD` expressions. They are eventually consistent rollups; the events table remains the source of truth. Transient bounces are logged in the events table but excluded from `bounceCount`.
 
-### Access patterns
+### Brand theme configuration
 
-| Pattern                                | Key condition                                                  |
-| -------------------------------------- | -------------------------------------------------------------- |
-| Get subscriber profile                 | `PK = SUB#email, SK = PROFILE`                                 |
-| Get active execution                   | `PK = SUB#email, SK = EXEC#sequenceId`                         |
-| List all executions for subscriber     | `PK = SUB#email, SK begins_with EXEC#`                         |
-| List all subscribers in sequence       | `PK = EXEC#sequenceId` (returns all SUB# items)                |
-| Count subscribers in sequence          | `PK = EXEC#sequenceId, Select = COUNT`                         |
-| Get send history                       | `PK = SUB#email, SK begins_with SENT#`                         |
-| Check if sent                          | `PK = SUB#email, SK begins_with SENT#` + filter on templateKey |
-| Get suppression                        | `PK = SUB#email, SK = SUPPRESSION`                             |
-| Get everything for subscriber          | `PK = SUB#email` (no SK condition)                             |
-| Get all subscribers for a tag          | `PK = TAG#tagName` (returns all SUB# items)                    |
-| Get broadcast by ID                    | `PK = BROADCAST` + filter on `broadcastId`                     |
-| List broadcasts (time-sorted)          | `PK = BROADCAST, ScanIndexForward = false`                     |
-| List broadcasts in date range          | `PK = BROADCAST, SK BETWEEN <start> AND <end>`                 |
-| Get counters for a sequence/broadcast  | `PK = STATS#sequenceId, SK = COUNTERS`                         |
+Mailshot Studio persists your default `EmailBrandTheme` under `PK = CONFIG`, `SK = BRAND_THEME`:
 
-### TTL
+```typescript
+{
+  PK: "CONFIG",
+  SK: "BRAND_THEME",
+  companyName: "Acme",
+  logoUrl: "https://acme.dev/logo.png",
+  accentColor: "#18181b",
+  accentTextColor: "#ffffff",
+  backgroundColor: "#f5f5f4",
+  surfaceColor: "#ffffff",
+  textColor: "#18181b",
+  mutedTextColor: "#52525b",
+  borderColor: "#e4e4e7",
+  fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+  borderRadius: 8,
+  physicalAddress: "123 Market St, San Francisco, CA",
+  footerLinks: [{ label: "Docs", href: "https://acme.dev/docs" }],
+}
+```
 
-All items are permanent by default. Set `DATA_TTL_DAYS` in `.env` to enable automatic expiry on send logs (the `ttl` attribute is set to `now + DATA_TTL_DAYS` at write time). Profiles, executions, and suppression records are never TTL'd.
+### Main table access patterns
+
+| Access pattern                           | Key condition                                                   |
+| ---------------------------------------- | --------------------------------------------------------------- |
+| Get subscriber profile                   | `PK = SUB#<email>, SK = PROFILE`                                |
+| Get active execution                     | `PK = SUB#<email>, SK = EXEC#<sequenceId>`                      |
+| List all executions for a subscriber     | `PK = SUB#<email>, SK begins_with EXEC#`                        |
+| List all subscribers in a sequence       | `PK = EXEC#<sequenceId>`                                        |
+| Count subscribers in a sequence          | `PK = EXEC#<sequenceId>, Select = COUNT`                        |
+| Get send history                         | `PK = SUB#<email>, SK begins_with SENT#`                        |
+| Check if a template was sent             | `PK = SUB#<email>, SK begins_with SENT#` + filter `templateKey` |
+| Get suppression record                   | `PK = SUB#<email>, SK = SUPPRESSION`                            |
+| Get all records for a subscriber         | `PK = SUB#<email>`                                              |
+| Get all subscribers for a tag            | `PK = TAG#<tagName>`                                            |
+| Get broadcast by ID                      | `PK = BROADCAST` + filter `broadcastId`                         |
+| List broadcasts (newest first)           | `PK = BROADCAST, ScanIndexForward = false`                      |
+| List broadcasts in a date range          | `PK = BROADCAST, SK BETWEEN <start> AND <end>`                  |
+| Get counters for a sequence or broadcast | `PK = STATS#<sequenceId>, SK = COUNTERS`                        |
+| Get Studio brand theme                   | `PK = CONFIG, SK = BRAND_THEME`                                 |
+
+### Main table TTL
+
+All main-table items are permanent by default. When you set `DATA_TTL_DAYS` in `.env`, `SendEmailFn` sets `ttl` on `SENT#` rows to `now + DATA_TTL_DAYS`. Profiles, executions, tags, suppression records, broadcasts, counters, and brand config never expire.
 
 ## Events table
 
-Stores engagement events (delivery, open, click, bounce, complaint, reply).
+The events table stores all seven engagement event types: `delivery`, `open`, `click`, `bounce`, `complaint`, `reply`, and `unsubscribe`.
 
 ### Key structure
 
-| PK                     | SK                                      |
-| ---------------------- | --------------------------------------- |
-| `SUB#user@example.com` | `EVT#2026-03-17T10:30:00.000Z#delivery` |
+| PK                     | SK                                             |
+| ---------------------- | ---------------------------------------------- |
+| `SUB#user@example.com` | `EVT#2026-03-17T10:30:00.000Z#delivery#a1b2c3` |
 
-### Item schema
+The sort key format is `EVT#<isoTimestamp>#<eventType>#<suffix>`, where `<suffix>` is a 6-character random hex string appended at write time so multiple events at the same millisecond never overwrite one another. Legacy rows without `#<suffix>` remain queryable under the same prefix.
+
+### Item schemas
+
+Standard engagement event (`delivery`, `open`, `click`, `bounce`, `complaint`, or `unsubscribe`):
 
 ```typescript
 {
   PK: "SUB#user@example.com",
-  SK: "EVT#2026-03-17T10:30:00.000Z#delivery",
-  eventType: "delivery",
+  SK: "EVT#2026-03-17T10:30:00.000Z#bounce#a1b2c3",
+  eventType: "bounce",
   templateKey: "onboarding/welcome",
   sequenceId: "onboarding",
   subject: "Welcome!",
+  sesMessageId: "01000195...",
+  bounceType: "Permanent", // present on bounce events
+  // linkUrl: "https://...", // present on click events
+  // userAgent: "Mozilla/5.0...", // present on open and click events
   timestamp: "2026-03-17T10:30:00.000Z",
   ttl: 1784246400, // optional, set via DATA_TTL_DAYS
 }
 ```
 
-Reply events include additional fields:
+Inbound reply event:
 
 ```typescript
 {
   PK: "SUB#user@example.com",
-  SK: "EVT#2026-03-20T14:00:00.000Z#reply",
+  SK: "EVT#2026-03-20T14:00:00.000Z#reply#9f4e2a",
   eventType: "reply",
   subject: "Re: Welcome!",
   body: "Thanks for reaching out!",
-  templateKey: "onboarding/welcome",  // best-effort, from In-Reply-To correlation
-  sequenceId: "onboarding",           // best-effort, from In-Reply-To correlation
-  sesMessageId: "original-ses-id",    // original outbound message ID
+  templateKey: "onboarding/welcome", // best-effort from In-Reply-To correlation
+  sequenceId: "onboarding",          // best-effort from In-Reply-To correlation
+  sesMessageId: "original-ses-id",
   timestamp: "2026-03-20T14:00:00.000Z",
   ttl: 1784246400,
 }
 ```
 
-### TemplateIndex GSI
+### `TemplateIndex` GSI
 
-Enables cross-subscriber queries by template:
+Queries engagement across all subscribers for one template key:
 
-| GSI PK                                     | GSI SK                        |
-| ------------------------------------------ | ----------------------------- |
-| `templateKey` (e.g., `onboarding/welcome`) | `EVT#<timestamp>#<eventType>` |
+| GSI PK                                            | GSI SK                                    |
+| ------------------------------------------------- | ----------------------------------------- |
+| `templateKey` (for example, `onboarding/welcome`) | `EVT#<isoTimestamp>#<eventType>#<suffix>` |
 
-Query: "Show me all opens for the welcome email in the last 7 days"
+Example query:
 
-```
+```text
 PK = "onboarding/welcome", SK begins_with "EVT#2026-03-10"
 ```
 
-### SequenceIndex GSI
+### `SequenceIndex` GSI
 
-Enables cross-subscriber queries by sequence or broadcast ID:
+Queries engagement across all subscribers for an entire sequence or broadcast ID:
 
-| GSI PK                                               | GSI SK                        |
-| ---------------------------------------------------- | ----------------------------- |
-| `sequenceId` (e.g., `onboarding` or `broadcast-apr`) | `EVT#<timestamp>#<eventType>` |
+| GSI PK                                                      | GSI SK                                    |
+| ----------------------------------------------------------- | ----------------------------------------- |
+| `sequenceId` (for example, `onboarding` or `broadcast-apr`) | `EVT#<isoTimestamp>#<eventType>#<suffix>` |
 
-Query: "Show me all engagement events for the April broadcast"
+Example query:
 
-```
+```text
 PK = "product-update-2026-04", SK begins_with "EVT#"
 ```
 
-This powers efficient broadcast stats (opens, clicks, bounces per broadcast) without scanning the entire events table. Also improves sequence event queries — previously these required a full table scan.
+### Events table TTL
 
-### TTL
+Events are permanent by default. Set `DATA_TTL_DAYS` in `.env` to expire events automatically after that number of days.
 
-Events are permanent by default. Set `DATA_TTL_DAYS` in `.env` to enable automatic expiry (applies to both tables).
+## Why two tables
 
-## Why single-table design?
+Keeping subscriber state in one table lets Mailshot fetch everything about a subscriber (profile, active executions, send history, and suppression) in a single `Query`, with consistent latency and one operational backup unit.
 
-All subscriber data in one table means:
-
-- A single `Query` on the PK retrieves everything about a subscriber (profile, executions, send history, suppression)
-- No joins, no cross-table transactions
-- Consistent performance regardless of table size
-- Lower operational overhead (one table to manage, back up, monitor)
-
-The events table is separate because:
-
-- Different access patterns (cross-subscriber queries via GSI)
-- Higher write volume (every open/click generates a record)
+Separating engagement events into a second table isolates high write volume (every delivery, open, click, bounce, complaint, reply, and unsubscribe) and scopes `TemplateIndex` and `SequenceIndex` GSIs strictly to engagement items.

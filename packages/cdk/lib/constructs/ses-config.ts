@@ -31,13 +31,11 @@ export class SesConfigConstruct extends Construct {
       suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,
     });
 
-    // Add SNS event destination for bounces and complaints
     this.configurationSet.addEventDestination("BounceAndComplaint", {
       destination: ses.EventDestination.snsTopic(this.snsTopic),
       events: [ses.EmailSendingEvent.BOUNCE, ses.EmailSendingEvent.COMPLAINT],
     });
 
-    // Add SNS event destination for engagement events
     this.configurationSet.addEventDestination("Engagement", {
       destination: ses.EventDestination.snsTopic(this.engagementTopic),
       events: [
@@ -49,7 +47,6 @@ export class SesConfigConstruct extends Construct {
       ],
     });
 
-    // ── Inbound reply handling (opt-in, per-sequence captureReplies) ───
     if (props.replyToEmails && props.replyToEmails.length > 0) {
       this.replyTopic = new sns.Topic(this, "ReplyTopic", {
         topicName: `${props.snsTopicName}-replies`,

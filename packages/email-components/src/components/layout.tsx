@@ -155,7 +155,6 @@ export function createLayoutComponents(theme: EmailBrandTheme) {
       );
     },
 
-    // Backward-compatible alias
     Spacer: ({ props }: { props: { height: number } }) => {
       const px = Math.max(4, Math.min(96, props.height));
       return (

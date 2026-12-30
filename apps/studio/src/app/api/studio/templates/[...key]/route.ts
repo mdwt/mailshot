@@ -1,72 +1,15 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { NextResponse } from "next/server";
 import type { EmailTemplateSpecDocument } from "@mailshot/shared";
-import { toFriendlyError } from "@/lib/errors";
+import { errorJson } from "@/lib/api-helpers";
+import { parseSafeTemplateKey, readLocalTemplateFiles } from "@/lib/local-templates";
 import { getProjectDir, tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
 
-const SAFE_SEGMENT = /^[a-zA-Z0-9._-]+$/;
-
-function normalizeKey(segments: string[]): string | null {
-  const cleaned = segments.map((s) => decodeURIComponent(s).trim()).filter(Boolean);
-  if (cleaned.length === 0) return null;
-  for (const seg of cleaned) {
-    if (seg === "." || seg === ".." || !SAFE_SEGMENT.test(seg)) {
-      return null;
-    }
-  }
-  return cleaned.join("/").replace(/\.(html|txt|email\.json)$/i, "");
-}
-
-function readLocalTemplate(
-  projectDir: string,
-  templateKey: string,
-): {
-  html: string | null;
-  text: string | null;
-  spec: EmailTemplateSpecDocument | null;
-} | null {
-  const parts = templateKey.split("/");
-  const seqId = parts.length > 1 ? parts[0]! : "broadcasts";
-  const name = parts.length > 1 ? parts.slice(1).join("-") : parts[0]!;
-
-  const buildDir = path.join(projectDir, "build", seqId, "templates");
-  const htmlPath = path.join(buildDir, `${name}.html`);
-  const textPath = path.join(buildDir, `${name}.txt`);
-  const buildSpecPath = path.join(buildDir, `${name}.email.json`);
-  const seqSpecPath = path.join(projectDir, "sequences", seqId, "specs", `${name}.email.json`);
-
-  const html = fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, "utf-8") : null;
-  const text = fs.existsSync(textPath) ? fs.readFileSync(textPath, "utf-8") : null;
-
-  let spec: EmailTemplateSpecDocument | null = null;
-  const specFile = fs.existsSync(seqSpecPath)
-    ? seqSpecPath
-    : fs.existsSync(buildSpecPath)
-      ? buildSpecPath
-      : null;
-
-  if (specFile) {
-    try {
-      spec = JSON.parse(fs.readFileSync(specFile, "utf-8")) as EmailTemplateSpecDocument;
-    } catch {
-      spec = null;
-    }
-  }
-
-  if (html === null && text === null && spec === null) {
-    return null;
-  }
-
-  return { html, text, spec };
-}
-
 export async function GET(_request: Request, context: { params: Promise<{ key: string[] }> }) {
   try {
     const { key } = await context.params;
-    const templateKey = normalizeKey(key ?? []);
+    const templateKey = parseSafeTemplateKey(key ?? []);
     if (!templateKey) {
       return NextResponse.json(
         {
@@ -105,7 +48,7 @@ export async function GET(_request: Request, context: { params: Promise<{ key: s
     }
 
     if (projectDir && (source === null || !spec)) {
-      const local = readLocalTemplate(projectDir, templateKey);
+      const local = readLocalTemplateFiles(projectDir, templateKey);
       if (local) {
         if (source === null) {
           html = local.html;
@@ -136,14 +79,6 @@ export async function GET(_request: Request, context: { params: Promise<{ key: s
       source,
     });
   } catch (err) {
-    const friendly = toFriendlyError(err, "load the template");
-    return NextResponse.json(
-      {
-        title: friendly.title,
-        error: friendly.message,
-        action: friendly.action,
-      },
-      { status: 500 },
-    );
+    return errorJson(err, "load the template", 500);
   }
 }

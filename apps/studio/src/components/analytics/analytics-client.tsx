@@ -172,7 +172,6 @@ export function AnalyticsClient() {
   const [days, setDays] = React.useState<AnalyticsRangeDays>(30);
   const [selectedSource, setSelectedSource] = React.useState<string>("all");
 
-  // Server-driven funnel table state
   const [funnelPage, setFunnelPage] = React.useState(1);
   const [funnelPageSize, setFunnelPageSize] = React.useState(10);
   const [funnelSearchInput, setFunnelSearchInput] = React.useState("");
@@ -181,7 +180,6 @@ export function AnalyticsClient() {
     { id: "deliveries", desc: true },
   ]);
 
-  // Server-driven links table state
   const [linksPage, setLinksPage] = React.useState(1);
   const [linksPageSize, setLinksPageSize] = React.useState(10);
   const [linksSearchInput, setLinksSearchInput] = React.useState("");
@@ -198,7 +196,6 @@ export function AnalyticsClient() {
   const hasDataRef = React.useRef(false);
   const abortRef = React.useRef<AbortController | null>(null);
 
-  // Debounce funnel search
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
       setFunnelQuery((prev) => {
@@ -211,7 +208,6 @@ export function AnalyticsClient() {
     return () => window.clearTimeout(timer);
   }, [funnelSearchInput]);
 
-  // Debounce links search
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
       setLinksQuery((prev) => {
@@ -842,7 +838,6 @@ export function AnalyticsClient() {
             </div>
           )}
 
-          {/* 6-item StatStrip adapting smoothly to 6 horizontal columns at @2xl */}
           <StatStrip
             items={kpiItems}
             className={[
@@ -858,7 +853,6 @@ export function AnalyticsClient() {
 
           <EngagementChart data={analytics.timeSeries} days={analytics.days} />
 
-          {/* Per-template funnel & A/B comparison DataTable */}
           <section
             aria-label="Template funnel and A/B comparison"
             className="flex flex-col gap-3 pb-6 hairline-b"
@@ -935,7 +929,6 @@ export function AnalyticsClient() {
             />
           </section>
 
-          {/* Bottom two-column layout: Top clicked links DataTable + SES reputation thresholds */}
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1.4fr_1fr]">
             <section aria-label="Top clicked links" className="flex min-w-0 flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

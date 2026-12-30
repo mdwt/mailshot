@@ -18,6 +18,7 @@ import {
   QueryCommand,
   BatchGetItemCommand,
   TransactWriteItemsCommand,
+  type AttributeValue,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
@@ -28,10 +29,13 @@ import {
   subscriberPK,
   statsPK,
   STATS_COUNTERS_SK,
+  emptyCounters,
 } from "@mailshot/shared";
 import type {
+  ConditionStep,
   SequenceDefinition,
   SequenceStep,
+  SendVariant,
   SenderConfig,
   SubscriberMapping,
   EventEmail,
@@ -68,25 +72,61 @@ export interface FailedExecutionSummary {
   status?: string;
 }
 
-function emptyCounters(): SequenceStatsCounters {
-  return {
-    deliveryCount: 0,
-    openCount: 0,
-    clickCount: 0,
-    bounceCount: 0,
-    complaintCount: 0,
-    replyCount: 0,
-    unsubscribeCount: 0,
-  };
+interface AslChoiceRule {
+  BooleanEquals?: boolean;
+  StringEquals?: string;
+  Variable?: string;
+  Next?: string;
+}
+
+interface AslParameters {
+  action?: string;
+  sender?: SenderConfig;
+  variants?: SendVariant[];
+  templateKey?: string;
+  "templateKey.$"?: string;
+  subject?: string;
+  "subject.$"?: string;
+  check?: string;
+  "check.$"?: string;
+  field?: string;
+  value?: string;
+}
+
+interface AslState {
+  Next?: string;
+  Default?: string;
+  Seconds?: number;
+  Parameters?: AslParameters;
+  Choices?: AslChoiceRule[];
+}
+
+interface AslDefinition {
+  TimeoutSeconds?: number;
+  States?: Record<string, AslState>;
 }
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+function isAwsError(err: unknown, name: string): boolean {
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === name;
+}
+
+function parseConditionCheck(raw: string | undefined): ConditionStep["check"] {
+  if (
+    raw === "has_been_sent" ||
+    raw === "subscriber_field_exists" ||
+    raw === "subscriber_field_equals"
+  ) {
+    return raw;
+  }
+  return "subscriber_field_exists";
+}
+
 function parseSteps(
-  states: Record<string, any>,
+  states: Record<string, AslState>,
   currentStateName: string | undefined,
   prefix: string,
   stopAtState?: string,
@@ -127,7 +167,7 @@ function parseSteps(
     if (checkMatch) {
       const n = checkMatch[1];
       const params = state.Parameters ?? {};
-      const condChoice = states[state.Next];
+      const condChoice = state.Next ? states[state.Next] : undefined;
       const mergeStateName = `${prefix}-CondMerge${n}`;
 
       let thenTarget: string | undefined;
@@ -138,16 +178,44 @@ function parseSteps(
 
       const thenSteps = parseSteps(states, thenTarget, prefix, mergeStateName);
       const elseSteps = parseSteps(states, elseTarget, prefix, mergeStateName);
+      const check = parseConditionCheck(params.check ?? params["check.$"]);
+      const elseBranch = elseSteps.length > 0 ? { else: elseSteps } : {};
 
-      const step: SequenceStep = {
-        type: "condition",
-        check: params.check ?? params["check.$"] ?? "subscriber_field_exists",
-        then: thenSteps,
-      };
-      if (params.field !== undefined) step.field = params.field;
-      if (params.value !== undefined) step.value = params.value;
-      if (params.templateKey !== undefined) step.templateKey = params.templateKey;
-      if (elseSteps.length > 0) step.else = elseSteps;
+      let step: ConditionStep;
+      switch (check) {
+        case "has_been_sent":
+          step = {
+            type: "condition",
+            check: "has_been_sent",
+            templateKey: params.templateKey ?? "",
+            then: thenSteps,
+            ...elseBranch,
+          };
+          break;
+        case "subscriber_field_equals":
+          step = {
+            type: "condition",
+            check: "subscriber_field_equals",
+            field: params.field ?? "",
+            value: params.value ?? "",
+            then: thenSteps,
+            ...elseBranch,
+          };
+          break;
+        case "subscriber_field_exists":
+          step = {
+            type: "condition",
+            check: "subscriber_field_exists",
+            field: params.field ?? "",
+            then: thenSteps,
+            ...elseBranch,
+          };
+          break;
+        default: {
+          const _exhaustive: never = check;
+          throw new Error(`Unsupported condition check: ${String(_exhaustive)}`);
+        }
+      }
 
       steps.push(step);
       current = states[mergeStateName]?.Next;
@@ -199,7 +267,6 @@ function parseSteps(
 
   return steps;
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 function parseInputTransformer(
   inputPathsMap: Record<string, string> | undefined,
@@ -240,35 +307,102 @@ export class SequencesService {
     private readonly dynamo: DynamoDBClient,
   ) {}
 
-  async list(): Promise<SequenceInfo[]> {
-    const [s3Result, smResult] = await Promise.all([
-      this.s3.send(
+  private async listAllStateMachines(): Promise<
+    Array<{ name?: string; stateMachineArn?: string }>
+  > {
+    const stateMachines: Array<{ name?: string; stateMachineArn?: string }> = [];
+    let nextToken: string | undefined;
+
+    do {
+      const res = await this.sfn.send(new ListStateMachinesCommand(nextToken ? { nextToken } : {}));
+      stateMachines.push(...(res.stateMachines ?? []));
+      nextToken = res.nextToken;
+    } while (nextToken);
+
+    return stateMachines;
+  }
+
+  private async listAllS3Keys(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let continuationToken: string | undefined;
+
+    do {
+      const res = await this.s3.send(
         new ListObjectsV2Command({
           Bucket: this.config.templateBucketName,
-          Delimiter: "/",
+          Prefix: prefix,
+          ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
         }),
-      ),
-      this.sfn.send(new ListStateMachinesCommand({})),
+      );
+      for (const obj of res.Contents ?? []) {
+        if (obj.Key) keys.push(obj.Key);
+      }
+      continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    return keys;
+  }
+
+  private async countActiveExecutions(sequenceId: string): Promise<number> {
+    let total = 0;
+    let lastKey: Record<string, AttributeValue> | undefined;
+
+    do {
+      const res = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.tableName,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: marshall({ ":pk": executionSK(sequenceId) }),
+          Select: "COUNT",
+          ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      );
+      total += res.Count ?? 0;
+      lastKey = res.LastEvaluatedKey;
+    } while (lastKey);
+
+    return total;
+  }
+
+  async list(): Promise<SequenceInfo[]> {
+    const listTopPrefixes = async (): Promise<string[]> => {
+      const prefixes: string[] = [];
+      let continuationToken: string | undefined;
+
+      do {
+        const res = await this.s3.send(
+          new ListObjectsV2Command({
+            Bucket: this.config.templateBucketName,
+            Delimiter: "/",
+            ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+          }),
+        );
+        for (const prefix of res.CommonPrefixes ?? []) {
+          const sequenceId = prefix.Prefix?.replace(/\/$/, "");
+          if (sequenceId && sequenceId !== "broadcasts" && !sequenceId.startsWith("_")) {
+            prefixes.push(sequenceId);
+          }
+        }
+        continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+      } while (continuationToken);
+
+      return prefixes;
+    };
+
+    const [s3SequenceIds, stateMachines] = await Promise.all([
+      listTopPrefixes(),
+      this.listAllStateMachines(),
     ]);
 
     const s3Sequences = new Map<string, string[]>();
-    for (const prefix of s3Result.CommonPrefixes ?? []) {
-      const sequenceId = prefix.Prefix?.replace(/\/$/, "");
-      if (sequenceId && sequenceId !== "broadcasts" && !sequenceId.startsWith("_")) {
-        s3Sequences.set(sequenceId, []);
-      }
+    for (const sequenceId of s3SequenceIds) {
+      s3Sequences.set(sequenceId, []);
     }
 
     await Promise.all(
       [...s3Sequences.keys()].map(async (sequenceId) => {
-        const templatesResult = await this.s3.send(
-          new ListObjectsV2Command({
-            Bucket: this.config.templateBucketName,
-            Prefix: `${sequenceId}/`,
-          }),
-        );
-        const keys = (templatesResult.Contents ?? [])
-          .map((obj) => obj.Key ?? "")
+        const allKeys = await this.listAllS3Keys(`${sequenceId}/`);
+        const keys = allKeys
           .filter((k) => k.endsWith(".html"))
           .map((k) => k.replace(/\.html$/, ""));
         s3Sequences.set(sequenceId, keys);
@@ -277,16 +411,16 @@ export class SequencesService {
 
     const smMap = new Map<string, string>();
     const stackPrefix = `${this.config.stackName}-`;
-    for (const sm of smResult.stateMachines ?? []) {
-      if (!sm.name?.endsWith("Sequence")) continue;
+    for (const sm of stateMachines) {
+      if (!sm.name?.endsWith("Sequence") || !sm.stateMachineArn) continue;
       if (sm.name.startsWith(stackPrefix)) {
         const pascal = sm.name.slice(stackPrefix.length).replace(/Sequence$/, "");
-        smMap.set(unpascalCase(pascal), sm.stateMachineArn!);
+        smMap.set(unpascalCase(pascal), sm.stateMachineArn);
       } else if (!sm.name.includes("-")) {
         // Legacy pre-prefix state machine: only claim it if our stack's S3 bucket owns its templates
         const legacyId = unpascalCase(sm.name.replace(/Sequence$/, ""));
         if (s3Sequences.has(legacyId)) {
-          smMap.set(legacyId, sm.stateMachineArn!);
+          smMap.set(legacyId, sm.stateMachineArn);
         }
       }
     }
@@ -300,18 +434,9 @@ export class SequencesService {
       counters: emptyCounters(),
     }));
 
-    // Populate active counts + stats counters
     await Promise.all(
       results.map(async (info) => {
-        const r = await this.dynamo.send(
-          new QueryCommand({
-            TableName: this.config.tableName,
-            KeyConditionExpression: "PK = :pk",
-            ExpressionAttributeValues: marshall({ ":pk": executionSK(info.sequenceId) }),
-            Select: "COUNT",
-          }),
-        );
-        info.activeExecutionCount = r.Count ?? 0;
+        info.activeExecutionCount = await this.countActiveExecutions(info.sequenceId);
       }),
     );
 
@@ -390,8 +515,10 @@ export class SequencesService {
           cause: "Stopped manually via Mailshot SDK",
         }),
       );
-    } catch {
-      // Execution may already be terminated
+    } catch (err) {
+      if (!isAwsError(err, "ExecutionDoesNotExist")) {
+        throw err;
+      }
     }
 
     await this.dynamo.send(
@@ -448,32 +575,28 @@ export class SequencesService {
     const fullName = `${this.config.stackName}-${prefix}Sequence`;
     const shortName = `${prefix}Sequence`;
 
-    const smList = await this.sfn.send(new ListStateMachinesCommand({}));
-    const smEntry = (smList.stateMachines ?? []).find(
-      (sm) => sm.name === fullName || sm.name === shortName,
-    );
-    if (!smEntry) {
+    const stateMachines = await this.listAllStateMachines();
+    const smEntry = stateMachines.find((sm) => sm.name === fullName || sm.name === shortName);
+    if (!smEntry?.stateMachineArn) {
       throw new Error(`State machine '${fullName}' not found. Is the sequence deployed?`);
     }
 
     const smDetail = await this.sfn.send(
       new DescribeStateMachineCommand({ stateMachineArn: smEntry.stateMachineArn }),
     );
-    const asl = JSON.parse(smDetail.definition ?? "{}") as {
-      TimeoutSeconds?: number;
-      States: Record<string, Record<string, unknown>>;
-    };
+    const asl = JSON.parse(smDetail.definition ?? "{}") as AslDefinition;
+    const states = asl.States ?? {};
 
     const timeoutMinutes = asl.TimeoutSeconds ? Math.round(asl.TimeoutSeconds / 60) : 43200;
-    const registerState = asl.States[`${prefix}-Register`];
-    const firstStepName = registerState?.Next as string | undefined;
-    const steps = parseSteps(asl.States, firstStepName, prefix);
+    const registerState = states[`${prefix}-Register`];
+    const firstStepName = registerState?.Next;
+    const steps = parseSteps(states, firstStepName, prefix);
 
     let sender: SenderConfig = { fromEmail: "", fromName: "" };
-    for (const state of Object.values(asl.States)) {
-      const params = state.Parameters as Record<string, unknown> | undefined;
-      if (params?.action === "send" && params?.sender) {
-        sender = params.sender as SenderConfig;
+    for (const state of Object.values(states)) {
+      const params = state.Parameters;
+      if (params?.action === "send" && params.sender) {
+        sender = params.sender;
         break;
       }
     }
@@ -551,19 +674,14 @@ export class SequencesService {
 
     const templates: Array<{ key: string; html: string }> = [];
     try {
-      const templatesResult = await this.s3.send(
-        new ListObjectsV2Command({
-          Bucket: this.config.templateBucketName,
-          Prefix: `${sequenceId}/`,
-        }),
-      );
-      for (const obj of templatesResult.Contents ?? []) {
-        if (obj.Key?.endsWith(".html")) {
+      const s3Keys = await this.listAllS3Keys(`${sequenceId}/`);
+      for (const key of s3Keys) {
+        if (key.endsWith(".html")) {
           const r = await this.s3.send(
-            new GetObjectCommand({ Bucket: this.config.templateBucketName, Key: obj.Key }),
+            new GetObjectCommand({ Bucket: this.config.templateBucketName, Key: key }),
           );
           templates.push({
-            key: obj.Key.replace(/\.html$/, ""),
+            key: key.replace(/\.html$/, ""),
             html: (await r.Body?.transformToString()) ?? "",
           });
         }

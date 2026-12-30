@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fromIni } from "@aws-sdk/credential-providers";
+import { parseEnvContent } from "@mailshot/shared";
 
 export type AwsCredentialProvider = ReturnType<typeof fromIni>;
 
@@ -16,6 +17,7 @@ export interface MailshotAdminConfig {
   sesConfigSetName?: string;
   schedulerRoleArn?: string;
   broadcastFnArn?: string;
+  mediaBaseUrl?: string;
   awsProfile?: string;
   credentials?: AwsCredentialProvider;
 }
@@ -39,24 +41,8 @@ export function buildAwsClientOptions(config: MailshotAdminConfig): AwsClientOpt
  * Parse a .env file into a key-value map (skipping blanks and # comments).
  */
 export function parseEnvFile(envPath: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  if (!fs.existsSync(envPath)) return env;
-  for (const line of fs.readFileSync(envPath, "utf-8").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const idx = trimmed.indexOf("=");
-    if (idx === -1) continue;
-    const key = trimmed.slice(0, idx).trim();
-    let value = trimmed.slice(idx + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (key) env[key] = value;
-  }
-  return env;
+  if (!fs.existsSync(envPath)) return {};
+  return parseEnvContent(fs.readFileSync(envPath, "utf-8"));
 }
 
 export function findEnvFile(startDir: string = process.cwd()): string | null {
@@ -112,6 +98,7 @@ export function loadAdminConfigFromEnv(options?: {
     sesConfigSetName: options?.overrides?.sesConfigSetName ?? get("SES_CONFIG_SET_NAME"),
     schedulerRoleArn: options?.overrides?.schedulerRoleArn ?? get("SCHEDULER_ROLE_ARN"),
     broadcastFnArn: options?.overrides?.broadcastFnArn ?? get("BROADCAST_FN_ARN"),
+    mediaBaseUrl: options?.overrides?.mediaBaseUrl ?? get("MEDIA_BASE_URL"),
     awsProfile: options?.overrides?.awsProfile ?? get("AWS_PROFILE"),
     credentials: options?.overrides?.credentials,
   };

@@ -27,6 +27,65 @@ interface SESNotification {
   complaint?: SESComplaintPayload;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseRecipientList(value: unknown): Array<{ emailAddress: string }> | null {
+  if (!Array.isArray(value)) return null;
+  const recipients: Array<{ emailAddress: string }> = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.emailAddress !== "string") return null;
+    recipients.push({ emailAddress: item.emailAddress });
+  }
+  return recipients;
+}
+
+function parseNotification(raw: string): SESNotification | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+
+  const eventType = typeof parsed.eventType === "string" ? parsed.eventType : undefined;
+  const notificationType =
+    typeof parsed.notificationType === "string" ? parsed.notificationType : undefined;
+
+  let bounce: SESBouncePayload | undefined;
+  if (isRecord(parsed.bounce)) {
+    const bouncedRecipients = parseRecipientList(parsed.bounce.bouncedRecipients);
+    if (
+      typeof parsed.bounce.bounceType === "string" &&
+      typeof parsed.bounce.feedbackId === "string" &&
+      bouncedRecipients
+    ) {
+      bounce = {
+        bounceType: parsed.bounce.bounceType,
+        bounceSubType:
+          typeof parsed.bounce.bounceSubType === "string" ? parsed.bounce.bounceSubType : undefined,
+        bouncedRecipients,
+        feedbackId: parsed.bounce.feedbackId,
+      };
+    }
+  }
+
+  let complaint: SESComplaintPayload | undefined;
+  if (isRecord(parsed.complaint)) {
+    const complainedRecipients = parseRecipientList(parsed.complaint.complainedRecipients);
+    if (typeof parsed.complaint.feedbackId === "string" && complainedRecipients) {
+      complaint = {
+        complainedRecipients,
+        feedbackId: parsed.complaint.feedbackId,
+      };
+    }
+  }
+
+  return { eventType, notificationType, bounce, complaint };
+}
+
 export const handler = async (event: SNSEvent, context?: Context): Promise<void> => {
   return withHandlerLogger("bounce-handler", context, async ({ elapsedMs }) => {
     logger.debug("BounceHandler invoked", { recordCount: event.Records.length });
@@ -37,7 +96,14 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
     let unrecognizedCount = 0;
 
     for (const record of event.Records) {
-      const notification = JSON.parse(record.Sns.Message) as SESNotification;
+      const notification = parseNotification(record.Sns.Message);
+      if (!notification) {
+        unrecognizedCount += 1;
+        logger.warn("Malformed SNS notification payload", {
+          snsMessageId: record.Sns.MessageId,
+        });
+        continue;
+      }
       const eventType = notification.eventType ?? notification.notificationType;
 
       if (eventType === "Bounce" && notification.bounce) {

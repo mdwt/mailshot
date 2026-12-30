@@ -353,9 +353,7 @@ export function ComponentLibrary({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Sticky header controls: Presets + Search + Category filter strip */}
       <div className="flex min-w-0 flex-col gap-3 bg-surface-page px-4 py-3 hairline-b">
-        {/* Starter email presets quick-switcher */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center gap-1.5">
             <LayoutTemplate
@@ -391,7 +389,6 @@ export function ComponentLibrary({
           </div>
         </div>
 
-        {/* Search + Component count */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="min-w-[200px] flex-1">
             <Input
@@ -427,7 +424,6 @@ export function ComponentLibrary({
           </div>
         </div>
 
-        {/* Horizontal scrollable category filter pills */}
         <div
           role="tablist"
           aria-label="Filter components by category"
@@ -489,7 +485,6 @@ export function ComponentLibrary({
         </div>
       </div>
 
-      {/* Scrollable catalog grid */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {filteredComponents.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl bg-surface-sunken/70 px-6 py-10 text-center">

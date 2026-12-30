@@ -18,6 +18,73 @@ export interface TagSummary {
   count: number;
 }
 
+export async function syncSubscriberTagsDirect(
+  dynamo: DynamoDBClient,
+  tableName: string,
+  email: string,
+  desiredTags: string[],
+): Promise<string[]> {
+  const normalizedEmail = normalizeEmail(email);
+  const pk = subscriberPK(normalizedEmail);
+  const existingRes = await dynamo.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall({ PK: pk, SK: PROFILE_SK }),
+      ProjectionExpression: "#tags",
+      ExpressionAttributeNames: { "#tags": "tags" },
+    }),
+  );
+  const current: string[] =
+    existingRes.Item && Array.isArray(unmarshall(existingRes.Item).tags)
+      ? (unmarshall(existingRes.Item).tags as string[])
+      : [];
+  const desired = [...new Set(desiredTags.map((t) => t.trim()).filter(Boolean))];
+  const have = new Set(current);
+  const want = new Set(desired);
+  const now = new Date().toISOString();
+
+  for (const tag of desired.filter((t) => !have.has(t))) {
+    await dynamo.send(
+      new PutItemCommand({
+        TableName: tableName,
+        Item: marshall({ PK: tagPK(tag), SK: pk, email: normalizedEmail, taggedAt: now }),
+      }),
+    );
+  }
+  for (const tag of current.filter((t) => !want.has(t))) {
+    await dynamo.send(
+      new DeleteItemCommand({
+        TableName: tableName,
+        Key: marshall({ PK: tagPK(tag), SK: pk }),
+      }),
+    );
+  }
+
+  if (desired.length > 0) {
+    await dynamo.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall({ PK: pk, SK: PROFILE_SK }),
+        UpdateExpression: "SET #tags = :tags, updatedAt = :now",
+        ExpressionAttributeNames: { "#tags": "tags" },
+        ExpressionAttributeValues: marshall({ ":tags": desired, ":now": now }),
+      }),
+    );
+  } else {
+    await dynamo.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall({ PK: pk, SK: PROFILE_SK }),
+        UpdateExpression: "REMOVE #tags SET updatedAt = :now",
+        ExpressionAttributeNames: { "#tags": "tags" },
+        ExpressionAttributeValues: marshall({ ":now": now }),
+      }),
+    );
+  }
+
+  return desired;
+}
+
 export class TagsService {
   constructor(
     private readonly config: MailshotAdminConfig,
@@ -49,65 +116,7 @@ export class TagsService {
 
   /** Direct DynamoDB tag sync fallback (useful when updating tags offline/batch). */
   async syncDirect(email: string, desiredTags: string[]): Promise<string[]> {
-    const normalizedEmail = normalizeEmail(email);
-    const pk = subscriberPK(normalizedEmail);
-    const existingRes = await this.dynamo.send(
-      new GetItemCommand({
-        TableName: this.config.tableName,
-        Key: marshall({ PK: pk, SK: PROFILE_SK }),
-        ProjectionExpression: "#tags",
-        ExpressionAttributeNames: { "#tags": "tags" },
-      }),
-    );
-    const current: string[] =
-      existingRes.Item && Array.isArray(unmarshall(existingRes.Item).tags)
-        ? (unmarshall(existingRes.Item).tags as string[])
-        : [];
-    const desired = [...new Set(desiredTags.map((t) => t.trim()).filter(Boolean))];
-    const have = new Set(current);
-    const want = new Set(desired);
-    const now = new Date().toISOString();
-
-    for (const tag of desired.filter((t) => !have.has(t))) {
-      await this.dynamo.send(
-        new PutItemCommand({
-          TableName: this.config.tableName,
-          Item: marshall({ PK: tagPK(tag), SK: pk, email: normalizedEmail, taggedAt: now }),
-        }),
-      );
-    }
-    for (const tag of current.filter((t) => !want.has(t))) {
-      await this.dynamo.send(
-        new DeleteItemCommand({
-          TableName: this.config.tableName,
-          Key: marshall({ PK: tagPK(tag), SK: pk }),
-        }),
-      );
-    }
-
-    if (desired.length > 0) {
-      await this.dynamo.send(
-        new UpdateItemCommand({
-          TableName: this.config.tableName,
-          Key: marshall({ PK: pk, SK: PROFILE_SK }),
-          UpdateExpression: "SET #tags = :tags, updatedAt = :now",
-          ExpressionAttributeNames: { "#tags": "tags" },
-          ExpressionAttributeValues: marshall({ ":tags": desired, ":now": now }),
-        }),
-      );
-    } else {
-      await this.dynamo.send(
-        new UpdateItemCommand({
-          TableName: this.config.tableName,
-          Key: marshall({ PK: pk, SK: PROFILE_SK }),
-          UpdateExpression: "REMOVE #tags SET updatedAt = :now",
-          ExpressionAttributeNames: { "#tags": "tags" },
-          ExpressionAttributeValues: marshall({ ":now": now }),
-        }),
-      );
-    }
-
-    return desired;
+    return syncSubscriberTagsDirect(this.dynamo, this.config.tableName, email, desiredTags);
   }
 
   /** Scan TAG# partitions to list all known tags with subscriber counts. */

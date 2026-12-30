@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { toFriendlyError } from "@/lib/errors";
+import { errorJson } from "@/lib/api-helpers";
 import { runProjectCommand, type ProjectCommandStep } from "@/lib/local-project";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 
@@ -10,19 +10,6 @@ const deployPostSchema = z.object({
   step: z.enum(["validate", "build", "diff", "deploy", "teardown"]),
   confirmStackName: z.string().optional(),
 });
-
-function errorJson(err: unknown, context: string, status: number, extra?: Record<string, unknown>) {
-  const friendly = toFriendlyError(err, context);
-  return NextResponse.json(
-    {
-      ...extra,
-      title: friendly.title,
-      error: friendly.message,
-      action: friendly.action,
-    },
-    { status },
-  );
-}
 
 export async function GET() {
   try {

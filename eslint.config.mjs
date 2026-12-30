@@ -17,6 +17,8 @@ export default tseslint.config(
       "apps/studio/.next/",
       "apps/studio/next-env.d.ts",
       "apps/docs/.next/",
+      "apps/docs/.source/",
+      "apps/docs/next-env.d.ts",
     ],
   },
 
@@ -67,6 +69,14 @@ export default tseslint.config(
     files: ["**/__tests__/**/*.ts", "**/*.test.ts", "**/*.spec.ts"],
     rules: {
       "@typescript-eslint/no-explicit-any": "off",
+      "no-console": "off",
+    },
+  },
+
+  // CLI entrypoints - allow console output
+  {
+    files: ["packages/create/src/index.ts", "packages/skills/src/cli.ts"],
+    rules: {
       "no-console": "off",
     },
   },
