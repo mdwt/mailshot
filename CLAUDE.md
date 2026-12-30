@@ -13,10 +13,11 @@ pnpm lint:fix              # ESLint with auto-fix
 pnpm format                # Prettier format all files
 pnpm format:check          # Prettier check (CI)
 
-# Versioning
-pnpm changeset             # Create a new changeset (interactive)
-pnpm version-packages      # Apply changesets → bump versions + update CHANGELOGs
-pnpm release               # Version + build + publish to npm
+# Versioning & CI
+pnpm changeset             # Create a new changeset (interactive; AI should write .changeset/<name>.md directly)
+pnpm version-packages      # Apply changesets → bump versions + update CHANGELOGs (run automatically by release.yml)
+pnpm ci:publish            # Build + changeset publish (used by GitHub Actions OIDC Trusted Publishing)
+pnpm release               # Local full release (version-packages + build + publish)
 
 # Single package
 pnpm --filter @mailshot/handlers build
@@ -186,18 +187,33 @@ Add rate limit headers to SES sender responses
 | New feature, new handler, new config option                 | `minor` | Add engagement tracking, add display name mappings |
 | Breaking API/type change, removed feature, schema migration | `major` | Change Subscriber type shape, rename env var keys  |
 
-### Applying changesets (releasing)
+### Automated Releases (GitHub Actions + npm Trusted Publishing / OIDC)
 
-```bash
-pnpm version-packages    # Consumes all .changeset/*.md files, bumps versions in package.json, updates CHANGELOG.md
-pnpm release             # version-packages + build + publish to npm
-```
+Releases are fully automated via `.github/workflows/release.yml` using **Changesets** and **npm Trusted Publishing (OIDC)** — no static `NPM_TOKEN` secret is used or required.
 
-After `version-packages` runs, the `.changeset/*.md` files are deleted and the version bumps + changelog entries are staged. Commit this as a release commit (e.g., `chore: release v0.2.0`).
+- **CI (`.github/workflows/ci.yml`):** Runs `pnpm build`, `pnpm test`, and `pnpm lint` on every PR and push to `main`. Always build before testing (`packages/shared/dist` must exist before downstream tests run).
+- **Release (`.github/workflows/release.yml`):** Runs on push to `main` (and manually via `workflow_dispatch`) with `id-token: write`, Node 24 / npm >= 11.5.1, and `NPM_CONFIG_PROVENANCE=true`:
+  1. **When `.changeset/*.md` files exist on `main`:** `changesets/action` does **not** publish. It runs `pnpm version-packages` (consuming `.changeset/*.md`, bumping linked versions in `package.json`, and updating per-package `CHANGELOG.md` files via `@changesets/changelog-github`) and opens or updates a single **`chore: version packages`** Release PR.
+  2. **When the Release PR is merged (no `.changeset/*.md` files left):** `changesets/action` runs `pnpm ci:publish` (`pnpm -r build && changeset publish`), publishing every package whose version is not yet on npm via OIDC Trusted Publishing with cryptographic provenance, pushing git tags (`<pkg>@<version>`), and creating GitHub Releases.
+  3. **When commits without changesets land on `main`:** `changeset publish` sees all versions are already published on npm and exits cleanly as a no-op.
+- **Website (`apps/docs` → `mailshot.dev`):** Auto-deploys on Vercel (`mailshot-docs`) on every push to `main`. Always keep `pnpm-lock.yaml` synced with `package.json` (Vercel runs `pnpm install --frozen-lockfile`).
 
-### Example workflow
+### Rules for AI Agents Making Changes
 
-1. Make code changes
-2. Write `.changeset/my-change.md` with affected packages and bump types
-3. Commit everything together: `feat: add rate limit headers`
-4. When ready to release: `pnpm version-packages` → commit → deploy
+1. **Always add a `.changeset/<kebab-name>.md` file** in your feature/fix PR whenever you change code inside any publishable package (`shared`, `handlers`, `cdk`, `mcp`, `sdk`, `email-components`, `ai`, `studio`, `skills`, `create-mailshot`).
+2. **Do NOT manually bump versions or run `pnpm version-packages` on feature branches.** Merge your PR with the `.changeset/*.md` file into `main` and let `.github/workflows/release.yml` open/update the `chore: version packages` Release PR automatically.
+3. **Always run `pnpm build && pnpm test && pnpm lint`** before opening or merging a PR.
+4. **Never add `registry-url` to `actions/setup-node` or `NPM_TOKEN` to `release.yml`** — both override npm's native OIDC Trusted Publishing handshake.
+5. **Never put `"latest"` in published package `dependencies`** — always pin `^x.y.z` semver ranges and keep `pnpm-lock.yaml` in sync.
+
+### Adding a Brand-New Publishable Package (One-Time Bootstrap)
+
+npm requires a package to exist on the registry at least once before a Trusted Publisher can be bound to it. Whenever adding a **new** publishable package to the monorepo:
+
+1. In its `package.json`, set:
+   - `"publishConfig": { "access": "public" }` (and omit `"private": true`)
+   - `"repository": { "type": "git", "url": "https://github.com/mdwt/mailshot.git", "directory": "<pkg-dir>" }` (required for npm provenance)
+   - Explicit `"files"` array covering only built runtime artifacts
+2. Add the package name to the `linked` array in `.changeset/config.json`.
+3. Perform a **one-time manual initial publish** from a logged-in machine (`npm login --registry=https://registry.npmjs.org/` then `pnpm --filter <pkg> publish --access public --no-git-checks --registry=https://registry.npmjs.org/`).
+4. On `npmjs.com/package/<pkg>/access` → **Trusted Publisher** → **GitHub Actions**, bind owner `mdwt`, repo `mailshot`, workflow `release.yml` (environment blank). All subsequent releases will publish automatically via OIDC.

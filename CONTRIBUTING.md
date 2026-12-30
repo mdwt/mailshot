@@ -72,13 +72,23 @@ List every package you changed. Use `patch` for bug fixes, `minor` for new featu
 
 ## Project structure
 
-| Package             | What it is                                                       |
-| ------------------- | ---------------------------------------------------------------- |
-| `packages/shared`   | Types and constants - must build first, everything depends on it |
-| `packages/handlers` | Lambda functions and shared lib modules                          |
-| `packages/cdk`      | AWS CDK infrastructure                                           |
-| `packages/mcp`      | MCP server for Claude Code integration                           |
-| `packages/create`   | `npx create-mailshot` CLI scaffolder                             |
+| Package / App               | What it is                                                             |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `packages/shared`           | Types and constants - must build first, everything depends on it       |
+| `packages/sdk`              | Runtime client (`Mailshot`), plugin helper, and admin control plane    |
+| `packages/email-components` | 56 React Email + `@json-render/react-email` blocks, themes & presets   |
+| `packages/ai`               | Ports & Adapters GenAI layer (Anthropic, Bedrock, OpenAI, Gemini)      |
+| `packages/handlers`         | Lambda functions and shared lib modules                                |
+| `packages/cdk`              | AWS CDK infrastructure                                                 |
+| `packages/mcp`              | 25-tool MCP server for coding agents (`npx @mailshot/mcp`)             |
+| `packages/skills`           | Canonical Claude Code skills synced to user projects on install        |
+| `packages/create`           | `npx create-mailshot` CLI scaffolder                                   |
+| `apps/studio`               | `@mailshot/studio` Next.js 16 dashboard & AI Email Design Studio       |
+| `apps/docs`                 | Documentation & landing site (`mailshot.dev`, auto-deployed on Vercel) |
+
+## Releases
+
+Merging PRs with `.changeset/*.md` files to `main` automatically opens a `chore: version packages` Release PR via `.github/workflows/release.yml`. Merging that Release PR builds, tests, and publishes updated packages to npm using **OIDC Trusted Publishing** with provenance attestations (no static `NPM_TOKEN`). See `CLAUDE.md` for the full release and new-package bootstrap guide.
 
 ## Reporting issues
 
