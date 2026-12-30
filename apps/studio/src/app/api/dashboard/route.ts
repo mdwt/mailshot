@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import type { TimeSeriesPoint } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { errorJson, fillTimeSeriesWindow, toIsoDate } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import { listLocalSequences, type LocalSequenceEntry } from "@/lib/local-project";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 import type {
@@ -10,10 +10,6 @@ import type {
 } from "@/components/dashboard/types";
 
 export const dynamic = "force-dynamic";
-
-function toIsoDate(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
 
 function summarizeLocalSequences(entries: LocalSequenceEntry[]): LocalSequenceSummary[] {
   return entries.map((entry) => ({
@@ -27,34 +23,6 @@ function summarizeLocalSequences(entries: LocalSequenceEntry[]): LocalSequenceSu
     canonical: entry.canonical,
     error: entry.error ? formatFriendlyError(entry.error, `read workflow ${entry.id}`) : undefined,
   }));
-}
-
-function fillTimeSeriesWindow(
-  points: TimeSeriesPoint[],
-  days: number,
-  endDate: Date,
-): TimeSeriesPoint[] {
-  const byDate = new Map(points.map((p) => [p.date, p]));
-  const filled: TimeSeriesPoint[] = [];
-
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const d = new Date(endDate.getTime() - offset * 86_400_000);
-    const key = toIsoDate(d);
-    filled.push(
-      byDate.get(key) ?? {
-        date: key,
-        delivery: 0,
-        open: 0,
-        click: 0,
-        bounce: 0,
-        complaint: 0,
-        reply: 0,
-        unsubscribe: 0,
-      },
-    );
-  }
-
-  return filled;
 }
 
 async function readLocalSequencesSafe(projectDir: string | null): Promise<LocalSequenceSummary[]> {
@@ -182,14 +150,6 @@ export async function GET() {
 
     return NextResponse.json(payload);
   } catch (err) {
-    const friendly = toFriendlyError(err, "load dashboard overview");
-    return NextResponse.json(
-      {
-        title: friendly.title,
-        error: friendly.message,
-        action: friendly.action,
-      },
-      { status: 500 },
-    );
+    return errorJson(err, "load dashboard overview", 500);
   }
 }

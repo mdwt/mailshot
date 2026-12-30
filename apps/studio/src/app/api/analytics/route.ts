@@ -5,7 +5,8 @@ import type {
   TemplateFunnelWithSource,
 } from "@mailshot/sdk/admin";
 import type { EmailEventType, StepFunnelMetric, TimeSeriesPoint } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { errorJson, fillTimeSeriesWindow, toIsoDate } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 import type {
   AnalyticsFunnelRow,
@@ -63,38 +64,6 @@ function parseLinksSortBy(raw: string | null): LinksSortField {
     return raw as LinksSortField;
   }
   return "clicks";
-}
-
-function toIsoDate(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
-
-function fillTimeSeriesWindow(
-  points: TimeSeriesPoint[],
-  days: number,
-  endDate: Date,
-): TimeSeriesPoint[] {
-  const byDate = new Map(points.map((p) => [p.date, p]));
-  const filled: TimeSeriesPoint[] = [];
-
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const d = new Date(endDate.getTime() - offset * 86_400_000);
-    const key = toIsoDate(d);
-    filled.push(
-      byDate.get(key) ?? {
-        date: key,
-        delivery: 0,
-        open: 0,
-        click: 0,
-        bounce: 0,
-        complaint: 0,
-        reply: 0,
-        unsubscribe: 0,
-      },
-    );
-  }
-
-  return filled;
 }
 
 function computeStatsFromTimeSeries(
@@ -442,14 +411,6 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(payload);
   } catch (err) {
-    const friendly = toFriendlyError(err, "load analytics");
-    return NextResponse.json(
-      {
-        title: friendly.title,
-        error: friendly.message,
-        action: friendly.action,
-      },
-      { status: 500 },
-    );
+    return errorJson(err, "load analytics", 500);
   }
 }

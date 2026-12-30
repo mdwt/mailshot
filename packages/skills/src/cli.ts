@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-/* eslint-disable no-console */
-import { syncSkills } from "./sync";
+import { syncSkills } from "./sync.js";
 
 const { copied } = syncSkills();
 const silent = process.argv.includes("--silent");

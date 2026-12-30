@@ -27,7 +27,7 @@ export function SiteFooter() {
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <InstallCommand command="npx create-mailshot" variant="primary" />
+              <InstallCommand command="npx create-mailshot my-app" variant="primary" />
               <InstallCommand command="pnpm studio" variant="secondary" />
             </div>
 

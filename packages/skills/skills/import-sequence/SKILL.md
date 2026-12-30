@@ -2,54 +2,54 @@
 description: Import an existing deployed sequence from AWS into local code. Use when the user wants to import, pull, download, or reconstruct a sequence from a live deployment. Trigger phrases: "import sequence", "pull sequence from AWS", "download sequence", "reconstruct sequence".
 ---
 
-# Import Sequence
+# Import sequence
 
-Import a deployed sequence from AWS - reconstructs `sequence.config.ts`, HTML templates, and supporting files from live Step Functions + S3 + EventBridge resources.
+Import a deployed sequence from AWS. This skill reconstructs `sequence.config.ts`, HTML templates, and supporting files from live Step Functions, S3, and EventBridge resources.
 
 ## Usage
 
 ```
 /import-sequence                    # lists sequences, prompts for selection
-/import-sequence trial-expiring     # imports specific sequence
+/import-sequence trial-expiring     # imports a specific sequence
 ```
 
 ## Instructions
 
-Follow this workflow exactly.
+Follow this workflow in order.
 
 ### Step 1: List available sequences
 
-Call the `list_sequences` MCP tool. Present the results to the user as a numbered list showing:
+Call the `list_sequences` MCP tool. Present the results as a numbered list showing:
 
 - Sequence ID
 - Whether a state machine exists
 - Number of templates found
 
-If a `sequenceId` argument was provided, skip to Step 3.
+If the user provided a `sequenceId` argument, skip to Step 3.
 
-### Step 2: User selects a sequence
+### Step 2: Select a sequence
 
-Ask the user which sequence to import. Wait for their response.
+Ask the user which sequence to import and wait for their response.
 
 ### Step 3: Check for conflicts
 
-Check if `sequences/<sequenceId>/` already exists locally. If it does, warn the user and ask for confirmation before overwriting.
+Check whether `sequences/<sequenceId>/` already exists locally. If it does, warn the user and ask for confirmation before overwriting.
 
 ### Step 4: Export the sequence
 
-Call the `export_sequence` MCP tool with the selected `sequenceId`. This returns:
+Call the `export_sequence` MCP tool with the selected `sequenceId`. It returns:
 
-- `definition` - the `SequenceDefinition` object (trigger, steps, events, timeoutMinutes)
-- `templates` - array of `{ key, html }` pairs from S3
-- `warnings` - any issues encountered during export
+- `definition`, the `SequenceDefinition` object (sender, trigger, steps, events, and `timeoutMinutes`)
+- `templates`, an array of `{ key, html }` pairs from S3
+- `warnings`, any issues encountered during export
 
 Display any warnings to the user.
 
 ### Step 5: Generate files
 
-Create the following files:
+Create the following files in `sequences/<sequenceId>/`.
 
-**`sequences/<sequenceId>/package.json`:**
+#### `sequences/<sequenceId>/package.json`
 
 ```json
 {
@@ -74,9 +74,9 @@ Create the following files:
 }
 ```
 
-Note: No React Email dependencies or `dev` script - imported templates are plain HTML, not `.tsx`.
+Imported templates are plain HTML rather than `.tsx`, so omit React Email dependencies and the `dev` script.
 
-**`sequences/<sequenceId>/tsconfig.json`:**
+#### `sequences/<sequenceId>/tsconfig.json`
 
 ```json
 {
@@ -89,16 +89,16 @@ Note: No React Email dependencies or `dev` script - imported templates are plain
 }
 ```
 
-Note: No `"jsx": "react-jsx"` since there are no `.tsx` templates.
+Omit `"jsx": "react-jsx"` because this package contains no `.tsx` templates.
 
-**`sequences/<sequenceId>/sequence.config.ts`:**
+#### `sequences/<sequenceId>/sequence.config.ts`
 
-Generate from the exported `definition` object. The file must:
+Generate this file from the exported `definition` object:
 
-- Import `SequenceDefinition` type from `@mailshot/shared`
-- Export default with `satisfies SequenceDefinition`
-- Format the steps array readably (each step on its own lines)
-- Use the exact values from the export (trigger, steps, events, timeoutMinutes)
+- Import `SequenceDefinition` from `@mailshot/shared`.
+- Export default with `satisfies SequenceDefinition`.
+- Format each step in `steps` on its own lines.
+- Include `id`, `sender`, `trigger`, `timeoutMinutes`, `steps`, and `events` (when present) from the export. If `sender.fromEmail` or `sender.fromName` is empty, ask the user for verified sender values before writing the file.
 
 Example output:
 
@@ -107,6 +107,10 @@ import type { SequenceDefinition } from "@mailshot/shared";
 
 export default {
   id: "trial-expiring",
+  sender: {
+    fromEmail: "team@example.com",
+    fromName: "Example Team",
+  },
   trigger: {
     detailType: "trial.expiring",
     subscriberMapping: {
@@ -124,20 +128,21 @@ export default {
 } satisfies SequenceDefinition;
 ```
 
-**`sequences/<sequenceId>/src/emails/<name>.html`:**
+#### `sequences/<sequenceId>/src/emails/<name>.html`
 
-For each template in the export, write the HTML file. The `<name>` is the part after the sequence prefix in the template key. For example, template key `trial-expiring/warning` → file `src/emails/warning.html`.
+Write one HTML file per exported template. Strip the `<sequenceId>/` prefix from each template key to get `<name>`. For example, write template key `trial-expiring/warning` to `src/emails/warning.html`.
 
-**`sequences/<sequenceId>/src/render.ts`:**
+#### `sequences/<sequenceId>/src/render.ts`
 
-A simple copy script that copies `.html` files to the build directory (no React Email rendering needed):
+Create a copy script that writes `.html` files directly to `build/<sequenceId>/templates/<name>.html` (CDK uploads that directory under the `<sequenceId>/` S3 prefix, so do not nest `<sequenceId>` a second time):
 
 ```typescript
 import * as fs from "node:fs";
 import * as path from "node:path";
+import config from "../sequence.config.js";
 
 const EMAILS_DIR = path.join(__dirname, "emails");
-const OUT_DIR = path.join(__dirname, "../../../build/<sequenceId>/templates");
+const OUT_DIR = path.join(__dirname, `../../../build/${config.id}/templates`);
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -146,14 +151,11 @@ const files = fs.readdirSync(EMAILS_DIR).filter((f) => f.endsWith(".html"));
 for (const file of files) {
   const name = path.basename(file, ".html");
   const src = path.join(EMAILS_DIR, file);
-  const dest = path.join(OUT_DIR, `<sequenceId>/${name}.html`);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const dest = path.join(OUT_DIR, `${name}.html`);
   fs.copyFileSync(src, dest);
-  console.log(`Copied ${name}.html → build/<sequenceId>/templates/<sequenceId>/${name}.html`);
+  console.log(`Copied ${name}.html to build/${config.id}/templates/${name}.html`);
 }
 ```
-
-Replace `<sequenceId>` with the actual sequence ID in both the OUT_DIR path and the dest path.
 
 ### Step 6: Install dependencies
 
@@ -171,15 +173,15 @@ Run:
 pnpm --filter <sequenceId> build
 ```
 
-If the build succeeds, run `/validate-sequence <sequenceId>` to confirm the imported sequence passes all checks.
+When the build succeeds, run `/validate-sequence <sequenceId>` to confirm the imported sequence passes all checks.
 
 ### Step 8: Report results
 
-Summarize what was imported:
+Summarize the import:
 
 - Sequence ID
-- Number of steps (and types breakdown)
+- Step count and breakdown by step type
 - Number of templates imported
-- Number of fire-and-forget events (if any)
+- Number of fire-and-forget events, if any
 - Any warnings from the export
-- Remind the user that templates are HTML (not React Email `.tsx`) - they work for deployment but can't use `email dev`. They can be manually converted to React Email later.
+- Note that imported templates are plain HTML rather than React Email `.tsx`, so they deploy normally without `email dev` and can be converted to React Email later

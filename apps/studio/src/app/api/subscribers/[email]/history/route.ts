@@ -1,19 +1,11 @@
 import { NextResponse } from "next/server";
-import type { EmailEventType } from "@mailshot/shared";
+import { EMAIL_EVENT_TYPES, type EmailEventType } from "@mailshot/shared";
 import { toFriendlyError } from "@/lib/errors";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
 
-const VALID_EVENT_TYPES = new Set<EmailEventType>([
-  "delivery",
-  "open",
-  "click",
-  "bounce",
-  "complaint",
-  "reply",
-  "unsubscribe",
-]);
+const VALID_EVENT_TYPES = new Set<EmailEventType>(EMAIL_EVENT_TYPES);
 
 function decodeEmailParam(rawEmail: string): string {
   try {

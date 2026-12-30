@@ -2,9 +2,9 @@
 description: Interactive wizard to configure the .env file with AWS credentials and resource names. Use when the user wants to set up the environment, configure AWS, create a .env file, or connect to AWS. Trigger phrases: "setup env", "configure AWS", "set up environment", "create .env", "connect to AWS".
 ---
 
-# Setup Environment
+# Setup environment
 
-Interactive setup wizard that configures the `.env` file by discovering AWS resources from a chosen profile. Queries STS, SES, and SNS to auto-populate account ID, region, verified domains, from addresses, and configuration sets.
+Configure the `.env` file by discovering real AWS resources from a chosen profile. This wizard queries STS, SES, and SNS to populate the account ID, region, verified domains, and configuration sets.
 
 ## Usage
 
@@ -14,49 +14,42 @@ Interactive setup wizard that configures the `.env` file by discovering AWS reso
 
 ## Instructions
 
-You are configuring the project's `.env` file by discovering real AWS resources. Follow this workflow exactly, using `AskUserQuestion` for each decision point.
+Follow this workflow in order, using `AskUserQuestion` at each decision point.
 
 ### Step 1: Choose AWS profile
 
-Run `aws configure list-profiles` to get available profiles. Use `AskUserQuestion` to ask:
+Run `aws configure list-profiles` to list available profiles. Use `AskUserQuestion` to ask whether to use an existing AWS profile or create a new profile with least-privilege permissions:
 
-**"Use an existing AWS profile or create a new one with least-privilege permissions?"**
+1. Use an existing profile. Present the available profiles (pick the most likely 3 to 4, or ask the user to type theirs if many exist).
+2. Create a new profile. Create an IAM user with the minimum permissions required for CDK deploys, MCP tools, Mailshot Studio, and test events.
 
-Options:
+#### Option 1: Use an existing profile
 
-1. **Use existing profile** - present the available profiles (pick the most likely 3-4, or ask the user to type theirs if many exist)
-2. **Create new profile** - create a new IAM user with the minimum permissions needed for this project (MCP server, CDK deploy, test events)
-
-#### Option 1: Use existing profile
-
-Once chosen, run:
+Run:
 
 ```bash
 aws sts get-caller-identity --profile <profile> --output json
 aws configure get region --profile <profile>
 ```
 
-Extract the **account ID** and **region**. If the STS call fails (expired creds, MFA needed), tell the user and stop.
+Extract the account ID and region. If the STS call fails because of expired credentials or MFA requirements, tell the user and stop.
 
-#### Option 2: Create new profile with least-privilege permissions
+#### Option 2: Create a new profile with least-privilege permissions
 
-Ask the user for an **admin profile** - an existing profile with IAM permissions to create users and policies. This will only be used during setup.
+Ask the user for an admin profile that has IAM permissions to create users and policies. Use this profile only during setup.
 
 ```bash
 aws sts get-caller-identity --profile <admin-profile> --output json
 aws configure get region --profile <admin-profile>
 ```
 
-Extract the **account ID** and **region**. If the STS call fails, tell the user and stop.
+Extract the account ID and region. If the STS call fails, tell the user and stop.
 
-Ask the user for a **name** for the new profile. Default to `mailshot`.
+Ask the user for a name for the new profile. Default to `mailshot`.
 
-**Important:** Do NOT create the IAM user yet. Continue through steps 2-5 first to collect all resource names (table, bucket, event bus, etc.). The IAM policy needs these names to scope permissions. Return to this step after step 5 to create the user.
-
-After step 5, create the IAM user and policy with the resource names collected:
+Do not create the IAM user yet. Complete Steps 2 through 5 first to collect all resource names so the policy scopes permissions tightly, then return here to create the user and policy:
 
 ```bash
-# Create the IAM policy with least-privilege permissions
 aws iam create-policy \
   --profile <admin-profile> \
   --policy-name <new-profile-name>-policy \
@@ -68,6 +61,7 @@ aws iam create-policy \
       "Effect": "Allow",
       "Action": [
         "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
         "dynamodb:PutItem",
         "dynamodb:UpdateItem",
         "dynamodb:DeleteItem",
@@ -84,20 +78,95 @@ aws iam create-policy \
     {
       "Sid": "S3Templates",
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:ListBucket"],
-      "Resource": ["arn:aws:s3:::<template-bucket-name>", "arn:aws:s3:::<template-bucket-name>/*"]
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::<template-bucket-name>",
+        "arn:aws:s3:::<template-bucket-name>/*"
+      ]
     },
     {
       "Sid": "StepFunctions",
       "Effect": "Allow",
-      "Action": ["states:StopExecution", "states:ListExecutions"],
+      "Action": [
+        "states:ListStateMachines",
+        "states:DescribeStateMachine",
+        "states:ListExecutions",
+        "states:StopExecution"
+      ],
       "Resource": "*"
     },
     {
       "Sid": "EventBridge",
       "Effect": "Allow",
-      "Action": "events:PutEvents",
-      "Resource": "arn:aws:events:<region>:<account>:event-bus/<event-bus-name>"
+      "Action": [
+        "events:PutEvents",
+        "events:ListRules",
+        "events:DescribeRule",
+        "events:ListTargetsByRule"
+      ],
+      "Resource": [
+        "arn:aws:events:<region>:<account>:event-bus/<event-bus-name>",
+        "arn:aws:events:<region>:<account>:rule/<event-bus-name>/*"
+      ]
+    },
+    {
+      "Sid": "LambdaControlPlane",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction",
+        "lambda:GetFunction"
+      ],
+      "Resource": "arn:aws:lambda:<region>:<account>:function:<stack-name>-*"
+    },
+    {
+      "Sid": "EventBridgeScheduler",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:DeleteSchedule",
+        "scheduler:GetSchedule"
+      ],
+      "Resource": "arn:aws:scheduler:<region>:<account>:schedule/default/ms-<stack-name>-*"
+    },
+    {
+      "Sid": "PassSchedulerRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::<account>:role/<stack-name>-*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "scheduler.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "SES",
+      "Effect": "Allow",
+      "Action": [
+        "ses:SendEmail",
+        "ses:GetAccount",
+        "ses:ListEmailIdentities",
+        "ses:ListConfigurationSets",
+        "ses:DeleteSuppressedDestination"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CloudFormationStatus",
+      "Effect": "Allow",
+      "Action": "cloudformation:DescribeStacks",
+      "Resource": "arn:aws:cloudformation:<region>:<account>:stack/<stack-name>/*"
+    },
+    {
+      "Sid": "STSIdentity",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
     },
     {
       "Sid": "CDKBootstrap",
@@ -109,22 +178,19 @@ aws iam create-policy \
 }' --output json
 ```
 
-Extract the policy ARN from the response. Then create the IAM user and attach the policy:
+Extract the policy ARN from the response, then create the IAM user and attach the policy:
 
 ```bash
-# Create IAM user
 aws iam create-user --profile <admin-profile> --user-name <new-profile-name> --output json
 
-# Attach the policy
 aws iam attach-user-policy --profile <admin-profile> \
   --user-name <new-profile-name> \
   --policy-arn <policy-arn>
 
-# Create access keys
 aws iam create-access-key --profile <admin-profile> --user-name <new-profile-name> --output json
 ```
 
-Extract the `AccessKeyId` and `SecretAccessKey` from the response. Configure the new AWS profile:
+Extract `AccessKeyId` and `SecretAccessKey` from the response and configure the new AWS profile:
 
 ```bash
 aws configure set aws_access_key_id <access-key-id> --profile <new-profile-name>
@@ -132,13 +198,13 @@ aws configure set aws_secret_access_key <secret-access-key> --profile <new-profi
 aws configure set region <region> --profile <new-profile-name>
 ```
 
-Verify the new profile works:
+Verify the new profile:
 
 ```bash
 aws sts get-caller-identity --profile <new-profile-name> --output json
 ```
 
-Use `<new-profile-name>` as the profile for the rest of the setup. Tell the user the access key secret was only shown once and is now configured in their AWS CLI profile.
+Use `<new-profile-name>` for the remaining steps. Tell the user that the secret access key was shown once and is now saved in their AWS CLI profile.
 
 ### Step 2: Discover SES identities
 
@@ -146,12 +212,12 @@ Use `<new-profile-name>` as the profile for the rest of the setup. Tell the user
 aws sesv2 list-email-identities --profile <profile> --region <region> --output json
 ```
 
-Filter to only **verified** identities (`VerificationStatus: SUCCESS`, `SendingEnabled: true`). Separate into:
+Keep only verified identities (`VerificationStatus: SUCCESS` and `SendingEnabled: true`) and group them into:
 
-- **Domains** (`IdentityType: DOMAIN`)
-- **Email addresses** (`IdentityType: EMAIL_ADDRESS`)
+- Domains (`IdentityType: DOMAIN`)
+- Email addresses (`IdentityType: EMAIL_ADDRESS`)
 
-If no verified identities are found, warn the user that SES is not set up in this region. Ask if they want to try a different region or continue with manual values.
+If no verified identities exist, warn the user that SES is not configured in this region. Ask whether to try another region or continue with manual values.
 
 ### Step 3: Discover existing SES configuration sets
 
@@ -159,20 +225,21 @@ If no verified identities are found, warn the user that SES is not set up in thi
 aws sesv2 list-configuration-sets --profile <profile> --region <region> --output json
 ```
 
-If configuration sets exist, ask the user if they want to **reuse an existing one** or **create a new one** (the CDK stack will create it). If they choose an existing one, use that name. Otherwise, default to `mailshot-config`.
+If configuration sets exist, ask whether to reuse an existing one or create a new one with the CDK stack. Use the selected name, or default to `<prefix>-config`.
 
 ### Step 4: Choose resource names
 
-Ask the user for a **project prefix** to use for naming resources. Default to `mailshot`. This prefix will be used to generate:
+Ask the user for a project prefix to name resources. Default to `mailshot`. Generate these names from the prefix:
 
-- `STACK_NAME` → `<Prefix>` (PascalCase, e.g., `Mailshot`)
-- `TABLE_NAME` → `<Prefix>` (PascalCase)
-- `EVENTS_TABLE_NAME` → `<Prefix>-events`
-- `TEMPLATE_BUCKET_NAME` → `<prefix>-templates-<accountId>` (lowercase with account ID for uniqueness)
-- `EVENT_BUS_NAME` → `<prefix>-bus`
-- `SES_CONFIG_SET_NAME` → from step 3, or `<prefix>-config`
-- `SNS_TOPIC_NAME` → `<prefix>-ses-notifications`
-  Present the generated names to the user and let them confirm or adjust.
+- `STACK_NAME` set to `<Prefix>` in PascalCase, such as `Mailshot`
+- `TABLE_NAME` set to `<Prefix>` in PascalCase
+- `EVENTS_TABLE_NAME` set to `<Prefix>-events`
+- `TEMPLATE_BUCKET_NAME` set to `<prefix>-templates-<accountId>` in lowercase
+- `EVENT_BUS_NAME` set to `<prefix>-bus`
+- `SES_CONFIG_SET_NAME` from Step 3, or `<prefix>-config`
+- `SNS_TOPIC_NAME` set to `<prefix>-ses-notifications`
+
+Present the generated names and let the user confirm or adjust them.
 
 ### Step 5: Generate unsubscribe secret
 
@@ -184,9 +251,9 @@ openssl rand -hex 32
 
 ### Step 6: Write the `.env` file
 
-Check if `.env` already exists. If it does, show a diff of what will change and ask for confirmation before overwriting.
+Check whether `.env` already exists. If it does, display the diff and ask for confirmation before overwriting.
 
-Write the `.env` file with all values:
+Write `.env` with all values:
 
 ```
 AWS_PROFILE=<profile>
@@ -202,21 +269,21 @@ SNS_TOPIC_NAME=<snsTopicName>
 UNSUBSCRIBE_SECRET=<secret>
 ```
 
-Note: Sender configuration (from email, display name, reply-to) is defined per-sequence in each `sequence.config.ts`, not in `.env`.
+Sender settings (from email, display name, and reply-to) live per sequence in each `sequence.config.ts`, not in `.env`.
 
-### Step 7: Set up MCP server
+### Step 7: Register the MCP server
 
-Register the MCP server for Claude Code so the subscriber management and engagement tools are available:
+Register the MCP server in Claude Code so subscriber and engagement tools are available:
 
 ```bash
 claude mcp add mailshot -e AWS_PROFILE=<profile> -- npx @mailshot/mcp
 ```
 
-Tell the user they'll need to restart Claude Code for the MCP tools to become available.
+Tell the user to restart Claude Code to activate the MCP tools.
 
 ### Step 8: Verify
 
-Run a quick sanity check:
+Run a quick check:
 
 ```bash
 source .env && echo "Account: $ACCOUNT | Region: $REGION | Stack: $STACK_NAME"
@@ -229,12 +296,11 @@ Environment configured:
 - AWS Account: <accountId> (profile: <profile>)
 - Region: <region>
 - Stack: <stackName>
-- SES Config Set: <sesConfigSetName> (existing/new)
-- IAM user: <new-profile-name> (least-privilege) - if created
+- SES Config Set: <sesConfigSetName> (existing or new)
+- IAM user: <new-profile-name> (least-privilege, if created)
 - MCP server: registered (restart Claude Code to activate)
 
-Note: Sender configuration (from email, display name, reply-to) is defined
-per-sequence in each sequence.config.ts, not in .env.
+Sender settings are defined per sequence in sequence.config.ts, not in .env.
 
 Next steps:
 1. Create a sequence: /create-sequence <describe your email flow>

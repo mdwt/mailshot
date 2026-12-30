@@ -412,7 +412,6 @@ export function createNewsletterComponents(theme: EmailBrandTheme) {
     },
 
     StatsRow,
-    // Backward-compatible alias
     StatsStrip: StatsRow,
 
     TimelineSteps: ({

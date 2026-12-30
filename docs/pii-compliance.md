@@ -37,7 +37,7 @@ bodies may contain anything the sender writes back.
   absolute requirement. AWS-managed encryption at rest combined with
   least-privilege IAM is widely accepted as meeting Art. 32 for low-to-
   moderate-risk processing of marketing-style email data.
-- **Pseudonymization** is defined in Art. 4(5) and *encouraged* by
+- **Pseudonymization** is defined in Art. 4(5) and _encouraged_ by
   recital 26 and Art. 32(1)(a). It is not mandatory, but it materially
   reduces breach-notification severity (Art. 33–34): a leak of pseudonymised
   data without the linking key is generally not a notifiable personal-data
@@ -46,9 +46,10 @@ bodies may contain anything the sender writes back.
   `delete_subscriber` tool; encryption changes do not affect this.
 
 **Implication for Mailshot:** Default deployment with AWS-owned encryption
-+ IAM satisfies the legal floor for typical marketing/transactional use.
-Pseudonymising the email in DynamoDB partition keys is a posture upgrade,
-not a legal gate.
+
+- IAM satisfies the legal floor for typical marketing/transactional use.
+  Pseudonymising the email in DynamoDB partition keys is a posture upgrade,
+  not a legal gate.
 
 ### UK GDPR / Data Protection Act 2018
 

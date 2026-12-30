@@ -58,7 +58,7 @@ const STUDIO_TABS: readonly StudioTab[] = [
     src: "/screenshots/studio-dashboard.png",
     alt: "Mailshot Studio overview dashboard with delivery trend and SES quota",
     caption:
-      "Monitor 30-day delivery pulse, SES send quota, CloudFormation stack status, and navigate via ⌘K.",
+      "Monitor 30-day delivery volume, SES send quota, CloudFormation stack status, and navigate via ⌘K.",
   },
 ];
 

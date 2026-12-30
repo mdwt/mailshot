@@ -427,7 +427,6 @@ export function createMediaComponents(theme: EmailBrandTheme) {
             </Heading>
           ) : null}
 
-          {/* Top wide hero Bento tile */}
           <Section
             style={{
               backgroundColor: fBg,
@@ -559,7 +558,6 @@ export function createMediaComponents(theme: EmailBrandTheme) {
             )}
           </Section>
 
-          {/* Bottom balanced 2-column Bento tiles */}
           {tilePairs.map((pair, rowIdx) => (
             <Row
               key={rowIdx}

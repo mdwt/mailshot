@@ -51,14 +51,16 @@ export const handler = async (
         break;
       }
 
-      default:
+      default: {
+        const _exhaustive: never = event;
         logger.warn("Unknown check type", {
           outcome: "unknown_check",
-          check: event.check,
+          check: (_exhaustive as { check?: unknown }).check,
           email,
           durationMs: elapsedMs(),
         });
         return { result: false };
+      }
     }
 
     logger.info("Condition evaluated", {

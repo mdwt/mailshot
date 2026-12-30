@@ -289,13 +289,13 @@ describe("send-email handler", () => {
       expect(result).toEqual({ sent: true, messageId: "msg-123" });
     });
 
-    it("formats and RFC 5322-quotes from address with display name", async () => {
+    it("formats from address with display name", async () => {
       mockGetSubscriberProfile.mockResolvedValueOnce(null);
 
       await handler(sendEvent);
 
       const sendCall = mockSendEmail.mock.calls[0][0];
-      expect(sendCall.from).toBe('"Example" <noreply@example.com>');
+      expect(sendCall.from).toBe("Example <noreply@example.com>");
     });
 
     it("sanitizes CRLF and escapes quotes/backslashes in fromName", async () => {
@@ -653,10 +653,28 @@ describe("send-email handler", () => {
 
       await handler(sqsEvent);
 
-      // Verify the send log uses the broadcastId as sequenceId
       expect(mockWriteSendLog).toHaveBeenCalled();
       const sendLogCall = mockWriteSendLog.mock.calls[0];
       expect(sendLogCall[2].sequenceId).toBe("my-broadcast-id");
+    });
+
+    it("reports malformed SQS record payloads in batchItemFailures", async () => {
+      const sqsEvent = {
+        Records: [
+          { messageId: "sqs-bad-json", body: "{not-json" },
+          { messageId: "sqs-missing-sub", body: JSON.stringify({ action: "fire_and_forget" }) },
+        ],
+      } as unknown as Parameters<typeof handler>[0];
+
+      const result = await handler(sqsEvent);
+
+      expect(result).toEqual({
+        batchItemFailures: [
+          { itemIdentifier: "sqs-bad-json" },
+          { itemIdentifier: "sqs-missing-sub" },
+        ],
+      });
+      expect(mockSendEmail).not.toHaveBeenCalled();
     });
   });
 });

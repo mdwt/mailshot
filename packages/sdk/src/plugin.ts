@@ -120,7 +120,16 @@ export function definePlugin(
         body: JSON.stringify(result.body),
       };
     } catch (err) {
-      console.error(`[mailshot-plugin:${pluginId}] Unhandled plugin error:`, err);
+      process.stderr.write(
+        `${JSON.stringify({
+          level: "error",
+          source: "mailshot-plugin",
+          pluginId,
+          message: "Unhandled plugin error",
+          error: err instanceof Error ? err.message : String(err),
+          ...(err instanceof Error && err.stack ? { stack: err.stack } : {}),
+        })}\n`,
+      );
       return {
         statusCode: 500,
         headers: { "content-type": "application/json" },

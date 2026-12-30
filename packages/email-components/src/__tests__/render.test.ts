@@ -2,8 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, it, expect } from "vitest";
 import type { Spec } from "@json-render/core";
+import { DEFAULT_BRAND_THEME } from "@mailshot/shared";
 import {
   renderEmailSpec,
+  DEFAULT_EMAIL_THEME,
   STARTER_EMAIL_SPECS,
   EMAIL_PRESETS,
   getEmailCatalogPrompt,
@@ -401,5 +403,7 @@ describe("@mailshot/email-components", () => {
     expect(prompt).toContain("HeroBackground");
     expect(prompt).toContain("ComplianceFooter");
     expect(prompt).toContain("SectionWrapper");
+    expect(DEFAULT_EMAIL_THEME.accentColor).toBe(DEFAULT_BRAND_THEME.accentColor);
+    expect(DEFAULT_EMAIL_THEME.fontFamily).toBe(DEFAULT_BRAND_THEME.fontFamily);
   });
 });

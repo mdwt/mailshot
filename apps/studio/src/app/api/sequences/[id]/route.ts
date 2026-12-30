@@ -1,20 +1,20 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import type { SequenceDefinition, SequenceStep, StepFunnelMetric } from "@mailshot/shared";
+import type { SequenceDefinition, StepFunnelMetric } from "@mailshot/shared";
 import type {
   ExportedSequence,
   FailedExecutionSummary,
   SequenceInfo,
   SequenceSubscriber,
 } from "@mailshot/sdk/admin";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { decodeRouteParam, errorJson } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import {
   listLocalSequences,
   saveLocalSequence,
   type LocalSequenceEntry,
 } from "@/lib/local-project";
+import { sequenceDefinitionSchema } from "@/lib/sequence-schema";
 import { getProjectDir, getStudioMode, tryGetAdmin } from "@/lib/studio-context";
 import type { SequenceDeployStatus, SequenceDetailResponse } from "@/components/sequences/types";
 
@@ -22,115 +22,20 @@ export const dynamic = "force-dynamic";
 
 const SAFE_DIR_REGEX = /^[a-zA-Z0-9._-]+$/;
 
-function errorResponse(err: unknown, context: string, status = 500) {
-  const friendly = toFriendlyError(err, context);
-  return NextResponse.json(
-    {
-      title: friendly.title,
-      error: friendly.message,
-      ...(friendly.action ? { action: friendly.action } : {}),
-    },
-    { status },
-  );
-}
-
-const subscriberMappingSchema = z.object({
-  email: z.string().min(1),
-  firstName: z.string().min(1),
-  attributes: z.string().optional(),
-});
-
-const senderSchema = z.object({
-  fromEmail: z.string().min(1),
-  fromName: z.string().min(1),
-  replyToEmail: z.string().optional(),
-  captureReplies: z.boolean().optional(),
-  forwardRepliesTo: z.string().optional(),
-  listUnsubscribe: z.boolean().optional(),
-});
-
-const stepSchema: z.ZodType<SequenceStep> = z.lazy(() =>
-  z.discriminatedUnion("type", [
-    z.object({
-      type: z.literal("send"),
-      templateKey: z.string().optional(),
-      subject: z.string().optional(),
-      variants: z
-        .array(
-          z.object({
-            templateKey: z.string(),
-            subject: z.string(),
-          }),
-        )
-        .optional(),
-    }),
-    z.object({
-      type: z.literal("wait"),
-      days: z.number().nonnegative().optional(),
-      hours: z.number().nonnegative().optional(),
-      minutes: z.number().nonnegative().optional(),
-    }),
-    z.object({
-      type: z.literal("condition"),
-      check: z.enum(["subscriber_field_exists", "subscriber_field_equals", "has_been_sent"]),
-      field: z.string().optional(),
-      value: z.string().optional(),
-      templateKey: z.string().optional(),
-      then: z.array(stepSchema),
-      else: z.array(stepSchema).optional(),
-    }),
-    z.object({
-      type: z.literal("choice"),
-      field: z.string(),
-      branches: z.array(
-        z.object({
-          value: z.string(),
-          steps: z.array(stepSchema),
-        }),
-      ),
-      default: z.array(stepSchema).optional(),
-    }),
-  ]),
-);
-
-const sequenceDefinitionSchema = z.object({
-  id: z.string().min(1),
-  sender: senderSchema,
-  transactional: z.boolean().optional(),
-  trigger: z.object({
-    detailType: z.string().min(1),
-    subscriberMapping: subscriberMappingSchema,
-  }),
-  timeoutMinutes: z.number().positive(),
-  steps: z.array(stepSchema),
-  events: z
-    .array(
-      z.object({
-        detailType: z.string().min(1),
-        templateKey: z.string().min(1),
-        subject: z.string(),
-        subscriberMapping: subscriberMappingSchema.optional(),
-      }),
-    )
-    .optional(),
-  exitOn: z
-    .array(
-      z.object({
-        detailType: z.string().min(1),
-        subscriberMapping: subscriberMappingSchema.optional(),
-      }),
-    )
-    .optional(),
-});
-
-const putBodySchema = z.object({
-  dir: z.string().optional(),
-  definition: sequenceDefinitionSchema.optional(),
-  source: z.string().optional(),
-});
+const putBodySchema = z
+  .object({
+    dir: z.string().optional(),
+    definition: sequenceDefinitionSchema,
+  })
+  .strict();
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
-  const { id } = await context.params;
+  const { id: rawId } = await context.params;
+  const id = decodeRouteParam(rawId);
+  if (!id) {
+    return errorJson("Invalid workflow identifier.", "load workflow details", 400);
+  }
+
   const mode = getStudioMode();
   const projectDir = getProjectDir();
   const { admin, error: configError } = tryGetAdmin();
@@ -199,7 +104,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   }
 
   if (!local && !deployed && !exported) {
-    return errorResponse(
+    return errorJson(
       `Workflow "${id}" was not found locally or in AWS.`,
       "load workflow details",
       404,
@@ -234,12 +139,17 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 }
 
 export async function PUT(request: Request, context: { params: Promise<{ id: string }> }) {
-  const { id } = await context.params;
+  const { id: rawId } = await context.params;
+  const id = decodeRouteParam(rawId);
+  if (!id) {
+    return errorJson("Invalid workflow identifier.", "save workflow changes", 400);
+  }
+
   const mode = getStudioMode();
   const projectDir = getProjectDir();
 
   if (mode === "cloud" || !projectDir) {
-    return errorResponse(
+    return errorJson(
       "Saving workflow changes is only available in local mode.",
       "save workflow changes",
       400,
@@ -250,12 +160,20 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
   try {
     body = await request.json();
   } catch {
-    return errorResponse("Invalid request payload.", "save workflow changes", 400);
+    return errorJson("Invalid request payload.", "save workflow changes", 400);
+  }
+
+  if (body && typeof body === "object" && "source" in body) {
+    return errorJson(
+      "Direct TypeScript source writes are not supported. Submit a structured workflow definition instead.",
+      "save workflow changes",
+      400,
+    );
   }
 
   const parsed = putBodySchema.safeParse(body);
   if (!parsed.success) {
-    return errorResponse(
+    return errorJson(
       parsed.error.issues[0]?.message ?? "Please review the workflow fields.",
       "save workflow changes",
       400,
@@ -267,51 +185,21 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
   const targetDir = (parsed.data.dir ?? existing?.dir ?? id).trim();
 
   if (!targetDir || targetDir === "." || targetDir === ".." || !SAFE_DIR_REGEX.test(targetDir)) {
-    return errorResponse(
-      `Invalid sequence directory "${targetDir}".`,
-      "save workflow changes",
-      400,
-    );
+    return errorJson(`Invalid sequence directory "${targetDir}".`, "save workflow changes", 400);
   }
 
-  if (parsed.data.definition) {
-    const definition: SequenceDefinition = parsed.data.definition;
-    try {
-      const saved = saveLocalSequence(projectDir, targetDir, definition);
-      return NextResponse.json({
-        ok: true,
-        dir: targetDir,
-        configPath: saved.configPath,
-        source: saved.source,
-        definition,
-        canonical: true,
-      });
-    } catch (err) {
-      return errorResponse(err, "save sequence.config.ts", 500);
-    }
+  const definition: SequenceDefinition = parsed.data.definition;
+  try {
+    const saved = saveLocalSequence(projectDir, targetDir, definition);
+    return NextResponse.json({
+      ok: true,
+      dir: targetDir,
+      configPath: saved.configPath,
+      source: saved.source,
+      definition,
+      canonical: true,
+    });
+  } catch (err) {
+    return errorJson(err, "save sequence.config.ts", 500);
   }
-
-  if (typeof parsed.data.source === "string") {
-    try {
-      const dirPath = path.join(projectDir, "sequences", targetDir);
-      fs.mkdirSync(dirPath, { recursive: true });
-      const configPath = path.join(dirPath, "sequence.config.ts");
-      fs.writeFileSync(configPath, parsed.data.source, "utf-8");
-      return NextResponse.json({
-        ok: true,
-        dir: targetDir,
-        configPath,
-        source: parsed.data.source,
-        canonical: false,
-      });
-    } catch (err) {
-      return errorResponse(err, "save sequence.config.ts", 500);
-    }
-  }
-
-  return errorResponse(
-    "Request must include either a workflow definition or source.",
-    "save workflow changes",
-    400,
-  );
 }

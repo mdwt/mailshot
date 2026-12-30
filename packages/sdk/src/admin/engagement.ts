@@ -203,12 +203,32 @@ export class EngagementService {
       }
       if (!entry.subject && isRealEmailSubject) entry.subject = evt.subject;
       if (!entry.sequenceId && evt.sequenceId) entry.sequenceId = evt.sequenceId;
-      if (evt.eventType === "delivery") entry.deliveries++;
-      else if (evt.eventType === "open") entry.opens++;
-      else if (evt.eventType === "click") entry.clicks++;
-      else if (evt.eventType === "bounce" && isHardBounce(evt)) entry.bounces++;
-      else if (evt.eventType === "complaint") entry.complaints++;
-      else if (evt.eventType === "unsubscribe") entry.unsubscribes++;
+      switch (evt.eventType) {
+        case "delivery":
+          entry.deliveries++;
+          break;
+        case "open":
+          entry.opens++;
+          break;
+        case "click":
+          entry.clicks++;
+          break;
+        case "bounce":
+          if (isHardBounce(evt)) entry.bounces++;
+          break;
+        case "complaint":
+          entry.complaints++;
+          break;
+        case "unsubscribe":
+          entry.unsubscribes++;
+          break;
+        case "reply":
+          break;
+        default: {
+          const _exhaustive: never = evt.eventType;
+          void _exhaustive;
+        }
+      }
     }
 
     return [...byTemplate.entries()].map(([templateKey, m]) => ({
@@ -369,12 +389,32 @@ export class EngagementService {
     };
 
     for (const item of items) {
-      if (item.eventType === "bounce") {
-        if (isHardBounce(item)) {
-          counts.bounce++;
+      switch (item.eventType) {
+        case "delivery":
+          counts.delivery++;
+          break;
+        case "open":
+          counts.open++;
+          break;
+        case "click":
+          counts.click++;
+          break;
+        case "bounce":
+          if (isHardBounce(item)) counts.bounce++;
+          break;
+        case "complaint":
+          counts.complaint++;
+          break;
+        case "reply":
+          counts.reply++;
+          break;
+        case "unsubscribe":
+          counts.unsubscribe++;
+          break;
+        default: {
+          const _exhaustive: never = item.eventType;
+          void _exhaustive;
         }
-      } else if (item.eventType in counts) {
-        counts[item.eventType]++;
       }
     }
 
@@ -472,12 +512,32 @@ export class EngagementService {
         };
         byDate.set(date, point);
       }
-      if (evt.eventType === "bounce") {
-        if (isHardBounce(evt)) {
-          point.bounce++;
+      switch (evt.eventType) {
+        case "delivery":
+          point.delivery++;
+          break;
+        case "open":
+          point.open++;
+          break;
+        case "click":
+          point.click++;
+          break;
+        case "bounce":
+          if (isHardBounce(evt)) point.bounce++;
+          break;
+        case "complaint":
+          point.complaint++;
+          break;
+        case "reply":
+          point.reply++;
+          break;
+        case "unsubscribe":
+          point.unsubscribe++;
+          break;
+        default: {
+          const _exhaustive: never = evt.eventType;
+          void _exhaustive;
         }
-      } else if (evt.eventType in point) {
-        point[evt.eventType]++;
       }
     }
 

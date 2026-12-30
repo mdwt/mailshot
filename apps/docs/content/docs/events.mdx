@@ -1,13 +1,13 @@
 ---
-title: Events & Engagement
-description: Trigger sequences from EventBridge events and capture SES engagement — opens, clicks, bounces, complaints, replies — for analytics and per-subscriber history.
+title: Events and engagement
+description: Trigger sequences from EventBridge events, send broadcasts through SQS, and capture SES engagement and inbound replies in DynamoDB.
 ---
 
-The system uses events at two levels: **EventBridge events** to trigger sequences and emails, and **SES engagement events** to track delivery, opens, clicks, bounces, complaints, and replies.
+Mailshot uses events at two layers: **EventBridge events** start sequences, manage subscribers, and send one-off emails, while **engagement events** record delivery, opens, clicks, bounces, complaints, replies, and unsubscribes in DynamoDB.
 
 ## EventBridge events
 
-Your app publishes events to a custom EventBridge bus. Four types of routing rules handle them:
+Your application emits events to a custom EventBridge bus. Four routing rules handle them.
 
 ### Sequence triggers
 
@@ -15,12 +15,12 @@ An EventBridge rule matches a `detailType` and starts a Step Functions execution
 
 ```json
 {
-  "source": ["your-app"],
+  "source": ["mailshot"],
   "detail-type": ["customer.created"]
 }
 ```
 
-The `subscriberMapping` in the sequence config extracts subscriber fields from the event using JSONPath:
+The `subscriberMapping` field in `sequence.config.ts` extracts subscriber fields using JSONPath:
 
 ```typescript
 subscriberMapping: {
@@ -30,11 +30,11 @@ subscriberMapping: {
 }
 ```
 
-This means your event payload at `detail` becomes the subscriber's attributes. Any fields you include (platform, country, plan, etc.) are available for choice branching and Liquid template rendering.
+Fields inside `detail` become custom subscriber attributes available for `choice` branching and LiquidJS template rendering.
 
 ### Fire-and-forget events
 
-One-off emails triggered by events, with no sequence or state machine:
+One-off emails triggered by events without a Step Functions state machine:
 
 ```typescript
 events: [
@@ -46,239 +46,166 @@ events: [
 ];
 ```
 
-These create EventBridge rules that invoke SendEmailFn directly. The Lambda upserts the subscriber profile and sends the email in one call.
+CDK wires an EventBridge rule that invokes `SendEmailFn` directly, upserting the subscriber profile and sending the email in one call.
 
 ### Subscribe events
 
-Explicit subscriber registration with tags and attributes. Publishes to SubscribeFn:
-
-```json
-{
-  "source": ["your-app"],
-  "detail-type": ["subscriber.subscribed"]
-}
-```
-
-The event detail must include `email` and `firstName`. Optionally include `attributes` (key-value pairs) and `tags` (string array):
+Emit `subscriber.subscribed` via `mailshot.subscribe()` to register or update a subscriber with attributes and tags:
 
 ```typescript
-await eventBridgeClient.send(
-  new PutEventsCommand({
-    Entries: [
-      {
-        Source: "your-app",
-        DetailType: "subscriber.subscribed",
-        EventBusName: "mailshot-bus",
-        Detail: JSON.stringify({
-          email: "user@example.com",
-          firstName: "Jane",
-          attributes: { plan: "pro", country: "US" },
-          tags: ["product-updates", "beta-users"],
-        }),
-      },
-    ],
-  }),
-);
+await mailshot.subscribe({
+  email: "user@example.com",
+  firstName: "Jane",
+  attributes: { plan: "pro", country: "US" },
+  tags: ["product-updates", "beta-users"],
+});
 ```
 
-SubscribeFn upserts the subscriber profile and syncs the [tag inverted index](/docs/subscribers#tags). If the subscriber already exists, attributes and tags are updated.
+`SubscribeFn` upserts the subscriber profile and syncs the [tag inverted index](/docs/subscribers#tags).
 
-### Broadcasts
+### Emit events with `@mailshot/sdk`
 
-One-off emails sent to a filtered group of subscribers. Think product updates, announcements, or newsletters. Triggered by invoking BroadcastFn directly (via AWS Lambda SDK or MCP tool):
+Use `Mailshot` from `@mailshot/sdk` in your application backend:
 
 ```typescript
-import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
+import { Mailshot } from "@mailshot/sdk";
 
-const lambda = new LambdaClient({});
-const result = await lambda.send(
-  new InvokeCommand({
-    FunctionName: "Mailshot-broadcast",
-    Payload: Buffer.from(
-      JSON.stringify({
-        broadcastId: "product-update-2026-04",
-        templateKey: "broadcasts/product-update-april",
-        subject: "What's new in April",
-        sender: {
-          fromEmail: "updates@yourdomain.com",
-          fromName: "Your Product",
-          replyToEmail: "support@yourdomain.com",
-        },
-        filters: {
-          tags: ["product-updates"],
-          attributes: { plan: "pro" },
-        },
-      }),
-    ),
-  }),
-);
-// result.Payload → { broadcastId, audienceSize, dryRun }
+const mailshot = new Mailshot({
+  eventBusName: process.env.EVENT_BUS_NAME!,
+  tagsFnName: process.env.TAGS_FN_NAME!,
+  broadcastFnName: process.env.BROADCAST_FN_NAME!,
+  region: process.env.REGION,
+});
+
+await mailshot.emit("customer.created", {
+  email: "user@example.com",
+  firstName: "Jane",
+  platform: "kajabi",
+  country: "ZA",
+});
 ```
 
-#### How broadcasts work
+## Broadcasts
 
-```
-Lambda.invoke(BroadcastFn)
-  → BroadcastFn (resolves subscriber list, writes broadcast record)
-    → SQS queue (one message per subscriber)
-      → SendEmailFn (sends email, tracks engagement)
-```
-
-1. **BroadcastFn** receives the payload and resolves the subscriber list based on filters
-2. Writes a broadcast record to DynamoDB (`PK = BROADCAST`, `SK = <timestamp>#<broadcastId>`)
-3. For each matching subscriber, it publishes an SQS message with a `fire_and_forget` payload
-4. **SQS** provides natural backpressure, retries (3 attempts), and a dead-letter queue for failed sends
-5. **SendEmailFn** processes each message: runs pre-send checks, renders template, sends via SES, writes send log
-6. Returns `{ broadcastId, audienceSize, dryRun }` to the caller
-
-Set `dryRun: true` in the payload to resolve the subscriber list and return the count without actually sending emails or writing a broadcast record. Useful for previewing audience size before committing.
-
-`audienceSize` is the count of subscribers resolved at send time, **not** a delivery count. Live engagement counters (`deliveryCount`, `openCount`, `clickCount`, `bounceCount`, `complaintCount`) are maintained separately by `EngagementHandlerFn` as SES notifications arrive, and are merged into the response automatically by `get_broadcast` and `list_broadcasts`. See [DynamoDB schema → Stats counters](/docs/dynamo-schema#stats-counters) for the underlying item.
-
-The `broadcastId` flows through as the `sequenceId` in engagement tracking, so you can query opens/clicks/bounces per broadcast via the [MCP engagement tools](/docs/events#querying-engagement-via-mcp).
-
-#### Filtering subscribers
-
-Filters support **tags** and **attributes**, applied together as AND conditions.
-
-| Filter       | How it works                                                                                                             | Example                             |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
-| `tags`       | Queries the tag inverted index (`TAG#<name>` items). Multiple tags use AND logic — subscriber must have ALL listed tags. | `["product-updates", "enterprise"]` |
-| `attributes` | Equality match on subscriber profile attributes.                                                                         | `{ plan: "pro", country: "US" }`    |
-
-When both `tags` and `attributes` are specified:
-
-1. Tag inverted index is queried first (efficient, narrows the set)
-2. Matching subscriber profiles are batch-fetched
-3. Attribute filters are applied in memory
-4. Unsubscribed and suppressed subscribers are excluded automatically
-
-When no filters are specified, all active subscribers receive the broadcast.
-
-#### Broadcast sender config
-
-Every broadcast must include a `sender` object:
+Broadcasts send one-off emails (such as product updates, announcements, or newsletters) to a filtered audience. Trigger a broadcast from your backend with `mailshot.broadcast()`, from [Mailshot Studio](/docs/studio#broadcasts-and-eventbridge-scheduler), or from [MCP broadcast tools](/docs/mcp-server#broadcasts-5):
 
 ```typescript
-sender: {
-  fromEmail: "updates@yourdomain.com",  // SES-verified address
-  fromName: "Your Product",             // Display name
-  replyToEmail: "support@yourdomain.com", // Optional Reply-To
-  listUnsubscribe: true,                // Default: true
-}
+const result = await mailshot.broadcast({
+  broadcastId: "product-update-2026-04",
+  templateKey: "broadcasts/product-update-april",
+  subject: "What's new in April",
+  sender: {
+    fromEmail: "updates@yourdomain.com",
+    fromName: "Your Product",
+    replyToEmail: "support@yourdomain.com",
+  },
+  filters: {
+    tags: ["product-updates"],
+    attributes: { plan: "pro" },
+  },
+});
+// result: { broadcastId, audienceSize, dryRun }
 ```
 
-This follows the same [per-sequence sender config](/docs/sequences) pattern. Set `listUnsubscribe: false` to omit `List-Unsubscribe` headers (the in-body unsubscribe link is still available).
+### How broadcasts run
 
-#### Broadcast templates
-
-Templates for broadcasts follow the same format as sequence templates (React Email → HTML, rendered with LiquidJS). Store them under a `broadcasts/` prefix:
-
-```
-templates/broadcasts/product-update-april.html
+```text
+BroadcastFn (resolves audience, writes broadcast record)
+  └─→ SQS BroadcastSendQueue (one message per subscriber)
+        └─→ SendEmailFn (pre-send checks, LiquidJS render, SES send)
 ```
 
-All the same template variables are available: `email`, `firstName`, custom attributes, `unsubscribeUrl`, `currentYear`, and display names.
+1. `BroadcastFn` resolves matching active subscribers using your tag and attribute filters.
+2. `BroadcastFn` writes a broadcast record to the main table (`PK = BROADCAST`, `SK = <timestamp>#<broadcastId>`).
+3. `BroadcastFn` publishes one SQS message per subscriber with a `fire_and_forget` payload.
+4. SQS handles backpressure, retries up to 3 attempts, routes failures to `BroadcastSendDLQ`, and caps concurrency via `BROADCAST_MAX_CONCURRENCY`.
+5. `SendEmailFn` runs pre-send checks, renders the template, sends via SES, and writes a send log.
 
-### Publishing events
+Pass `dryRun: true` to resolve the audience and return `audienceSize` without sending emails or writing a broadcast record.
 
-From your app, publish to EventBridge:
+`audienceSize` is the count of subscribers resolved at send time, not a delivery count. Live counters (`deliveryCount`, `openCount`, `clickCount`, `bounceCount`, `complaintCount`, `replyCount`, and `unsubscribeCount`) update asynchronously on `STATS#<broadcastId>` as events arrive. See [DynamoDB schema: Stats counters](/docs/dynamo-schema#stats-counters).
 
-```typescript
-await eventBridgeClient.send(
-  new PutEventsCommand({
-    Entries: [
-      {
-        Source: "your-app",
-        DetailType: "customer.created",
-        EventBusName: "mailshot-bus",
-        Detail: JSON.stringify({
-          email: "user@example.com",
-          firstName: "Jane",
-          platform: "kajabi",
-          country: "ZA",
-        }),
-      },
-    ],
-  }),
-);
-```
+Because `broadcastId` flows through as `sequenceId` on every event, you can query broadcast engagement through `SequenceIndex` and `TemplateIndex` just like sequence engagement.
 
-## SES engagement tracking
+### Filter subscribers
 
-SES publishes engagement events to SNS, which triggers EngagementHandlerFn. Six event types are tracked:
+Filters support `tags` and `attributes`, combined with AND logic:
 
-| Event type  | What it means                                                       |
-| ----------- | ------------------------------------------------------------------- |
-| `delivery`  | SES successfully delivered the email to the recipient's mail server |
-| `open`      | Recipient opened the email (tracking pixel)                         |
-| `click`     | Recipient clicked a tracked link                                    |
-| `bounce`    | Email bounced (permanent or transient)                              |
-| `complaint` | Recipient marked the email as spam                                  |
-| `reply`     | Recipient replied to the email (requires inbound reply handling)    |
+| Filter       | Behavior                                                                                                | Example                             |
+| ------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `tags`       | Queries the tag inverted index (`TAG#<name>`). Multiple tags use AND logic: subscribers must match all. | `["product-updates", "enterprise"]` |
+| `attributes` | Exact equality match on subscriber profile attributes.                                                  | `{ plan: "pro", country: "US" }`    |
 
-### Events table
+When you specify both `tags` and `attributes`, `BroadcastFn` queries the tag index first, batch-fetches matching profiles, filters attributes in memory, and excludes unsubscribed and suppressed subscribers. When you omit `filters`, `BroadcastFn` targets all active subscribers.
 
-Engagement events are stored in a dedicated DynamoDB table:
+### Broadcast templates
 
-```
+Store broadcast templates under the `broadcasts/` prefix in S3 (for example, `broadcasts/product-update-april.html`). All standard LiquidJS variables (`email`, `firstName`, custom attributes, `unsubscribeUrl`, `currentYear`, and display names) work identically to sequence templates.
+
+## Engagement tracking
+
+Mailshot records seven event types in the events table:
+
+| Event type    | Source                   | Meaning                                                     |
+| ------------- | ------------------------ | ----------------------------------------------------------- |
+| `delivery`    | SES via SNS              | SES delivered the email to the recipient's mail server      |
+| `open`        | SES via SNS              | Recipient opened the email (tracking pixel loaded)          |
+| `click`       | SES via SNS              | Recipient clicked a tracked link                            |
+| `bounce`      | SES via SNS              | Email bounced (`Permanent`, `Transient`, or `Undetermined`) |
+| `complaint`   | SES via SNS              | Recipient marked the email as spam                          |
+| `reply`       | SES receipt via SNS      | Recipient replied to an inbound reply-tracking address      |
+| `unsubscribe` | `UnsubscribeFn` or admin | Subscriber opted out of marketing emails                    |
+
+### Events table structure
+
+Each engagement event is stored in the events table under the subscriber partition with a unique 6-character hex suffix on the sort key to prevent timestamp collisions:
+
+```text
 PK: SUB#user@example.com
-SK: EVT#2026-03-17T10:30:00.000Z#delivery
+SK: EVT#2026-03-17T10:30:00.000Z#delivery#a1b2c3
 ```
 
-Each event record includes:
+Every item includes `eventType`, `templateKey`, `sequenceId`, `subject`, `sesMessageId`, `timestamp`, and optional `ttl` (when `DATA_TTL_DAYS` is set). Event-specific fields:
 
-- `eventType` - delivery, open, click, bounce, complaint, reply
-- `templateKey` - Which template was sent
-- `sequenceId` - Which sequence the email belonged to
-- `subject` - Email subject line
-- `timestamp` - When the event occurred
-- `ttl` - Optional, set via `DATA_TTL_DAYS` env var (unset = permanent)
+- Click events include `linkUrl` and optional `userAgent`.
+- Open events include optional `userAgent`.
+- Bounce events include `bounceType` (`Permanent`, `Transient`, or `Undetermined`).
+- Reply events include `body` (plain-text reply content) and best-effort `sesMessageId`, `sequenceId`, and `templateKey` correlated from `In-Reply-To`.
 
-Reply events additionally include:
+Two global secondary indexes support cross-subscriber queries without table scans:
 
-- `body` - Plain text content of the reply
-- `sesMessageId` - The original outbound message ID (from `In-Reply-To` header, best-effort)
+- `TemplateIndex` (`PK = templateKey`, `SK = EVT#<isoTimestamp>#<eventType>#<suffix>`) queries engagement per template or A/B variant.
+- `SequenceIndex` (`PK = sequenceId`, `SK = EVT#<isoTimestamp>#<eventType>#<suffix>`) queries engagement for an entire sequence or broadcast.
 
-### TemplateIndex GSI
-
-A global secondary index enables querying events by template:
-
-```
-GSI PK: templateKey (e.g., "onboarding/welcome")
-GSI SK: EVT#<timestamp>#<eventType>
-```
-
-This powers cross-subscriber analytics: "How many people opened the welcome email this week?"
+See [DynamoDB schema: Events table](/docs/dynamo-schema#events-table) for exact JSON examples.
 
 ### Bounce and complaint handling
 
-Bounces and complaints flow through two paths:
+SES bounce and complaint notifications fan out to two Lambda handlers:
 
-1. **EngagementHandlerFn** - Records the event in the Events table for analytics
-2. **BounceHandlerFn** - Suppresses the subscriber and stops all executions
-
-BounceHandlerFn only acts on permanent bounces and complaints. Transient bounces are recorded but don't trigger suppression.
+1. `EngagementHandlerFn` records the event in the events table and increments sequence counters (transient bounces are logged in the events table but excluded from `bounceCount`).
+2. `BounceHandlerFn` acts on `Permanent` and `Undetermined` bounces plus complaints. It writes a `SUPPRESSION` record, sets `suppressed: true`, stops all active Step Functions executions, and adds the address to the SES account-level suppression list. Transient bounces do not trigger suppression.
 
 ## Inbound reply tracking
 
-When `REPLY_TO_EMAIL` is set in `.env` and the receiving domain has MX records pointing to SES, inbound replies are automatically tracked as engagement events.
+Enable inbound reply tracking per sequence by setting `sender.captureReplies: true` and `sender.replyToEmail` in `sequence.config.ts`. CDK automatically provisions an SES receipt rule set, a reply SNS topic, and `ReplyHandlerFn`.
 
-### How it works
+### How reply capture works
 
-```
+```text
 Inbound Reply → SES Receipt Rule → SNS → ReplyHandlerFn
-  1. Parses raw email from SNS notification
-  2. Matches sender to subscriber in DynamoDB
-  3. Writes reply event to Events table (eventType: "reply")
-  4. Publishes "email.replied" to EventBridge
+  1. Parses raw MIME email from SNS
+  2. Matches sender address to a subscriber profile in DynamoDB
+  3. Correlates In-Reply-To against the send log (best-effort)
+  4. Writes a "reply" event to the events table and increments replyCount
+  5. Emits "email.replied" to EventBridge
 ```
 
-ReplyHandlerFn performs best-effort correlation: if the reply's `In-Reply-To` header contains the original SES message ID, it queries the send log to tag the reply with the `sequenceId` and `templateKey` of the email being replied to. This isn't guaranteed (not all mail clients include `In-Reply-To`).
+If the reply's `In-Reply-To` header contains the original SES message ID, `ReplyHandlerFn` looks up the send log to attach `sequenceId` and `templateKey`. Mail clients that strip `In-Reply-To` still record the reply under the subscriber with empty correlation fields.
 
-### Stopping sequences on reply
+### Stop sequences on reply
 
-Any sequence can opt into stopping when a subscriber replies by using `exitOn`:
+Any sequence can exit automatically when a subscriber replies by adding `email.replied` to `exitOn`:
 
 ```typescript
 exitOn: [
@@ -289,14 +216,14 @@ exitOn: [
       firstName: "$.detail.email",
     },
   },
-],
+];
 ```
 
-This uses the existing `exitOn` mechanism - an EventBridge rule routes `email.replied` events to SequenceExitFn, which stops the execution. See [Sequences - Exit events](/docs/sequences) for details.
+See [Sequences: Exit events](/docs/sequences#exit-events) for details.
 
-### Forwarding replies to your inbox
+### Forward replies to your inbox
 
-By default, captured replies are processed (stored as events, published to EventBridge) but not forwarded anywhere. To receive replies in your real inbox so you can continue the conversation, add `forwardRepliesTo` to your sequence's sender config:
+By default, `ReplyHandlerFn` records the reply and emits `email.replied` without forwarding the email. To read and answer replies in your normal inbox, add `forwardRepliesTo` to your sequence's `sender` config:
 
 ```typescript
 sender: {
@@ -305,115 +232,24 @@ sender: {
   replyToEmail: "replies@yourdomain.com",
   captureReplies: true,
   forwardRepliesTo: "your-real-inbox@gmail.com",
-},
+}
 ```
 
-When a reply arrives, ReplyHandlerFn:
-
-1. Processes it normally (stores event, publishes to EventBridge)
-2. Forwards the raw email to `forwardRepliesTo` via SES
-3. Rewrites the `From:` header to the verified `replyToEmail` address (SES requires a verified sender)
-4. Sets `Reply-To:` to the original sender's address, so you can reply directly back to them
-
-Forwarding is fire-and-forget — if it fails, the reply event is still recorded and the sequence still stops (if `exitOn` is configured). Errors are logged but don't affect the rest of the handler.
+When `forwardRepliesTo` is configured, `ReplyHandlerFn` forwards the raw email via SES. It rewrites `From:` to your verified `replyToEmail` address and sets `Reply-To:` to the subscriber's address so your reply goes back to them. Forwarding errors are logged and never block recording the reply event or stopping the sequence.
 
 ### DNS requirements
 
-SES inbound email requires MX records pointing to SES for the receiving domain. Add an MX record for your `REPLY_TO_EMAIL` domain:
+SES inbound receiving requires an MX record on the domain used in `sender.replyToEmail`:
 
-```
+```text
 MX 10 inbound-smtp.<region>.amazonaws.com
 ```
 
-Replace `<region>` with your AWS region (e.g., `us-east-1`). SES receipt rules are only available in certain regions (us-east-1, us-west-2, eu-west-1, and a few others).
+Replace `<region>` with your AWS region (for example, `us-east-1`). Confirm that Amazon SES inbound email receiving is available in your target AWS region before deploying.
 
-## Querying engagement via MCP
+## Query engagement and broadcasts
 
-The MCP server provides engagement query tools:
+Use [Mailshot Studio](/docs/studio#analytics-and-deliverability) for visual charts and campaign summaries, or use the [MCP server](/docs/mcp-server) from Claude Code:
 
-### get_subscriber_events
-
-Query events for a specific subscriber:
-
-```
-get_subscriber_events(email: "user@example.com", eventType: "open", startDate: "2026-03-01")
-```
-
-### get_template_events
-
-Query events across all subscribers for a template (uses TemplateIndex GSI):
-
-```
-get_template_events(templateKey: "onboarding/welcome", eventType: "click")
-```
-
-### get_sequence_events
-
-Query events for an entire sequence or broadcast (uses SequenceIndex GSI — efficient, no scan):
-
-```
-get_sequence_events(sequenceId: "onboarding", startDate: "2026-03-01", endDate: "2026-03-17")
-```
-
-For broadcasts, use the `broadcastId` as the `sequenceId`:
-
-```
-get_sequence_events(sequenceId: "product-update-2026-04")
-```
-
-### get_delivery_stats
-
-Aggregate delivery statistics over a date range:
-
-```
-get_delivery_stats(startDate: "2026-03-01", endDate: "2026-03-17")
-```
-
-Returns counts by event type: deliveries, opens, clicks, bounces, complaints.
-
-## Broadcast management via MCP
-
-### send_broadcast
-
-Invoke BroadcastFn directly. Returns `{ broadcastId, audienceSize, dryRun }`. Set `dryRun: true` to preview audience size without sending:
-
-```
-send_broadcast(
-  broadcastId: "product-update-2026-04",
-  templateKey: "broadcasts/product-update-april",
-  subject: "What's new in April",
-  senderFromEmail: "updates@yourdomain.com",
-  senderFromName: "Your Product",
-  filterTags: ["product-updates"]
-)
-```
-
-### get_broadcast
-
-Retrieve a broadcast record showing config, filters, subscriber count, and send time:
-
-```
-get_broadcast(broadcastId: "product-update-2026-04")
-```
-
-### list_broadcasts
-
-List recent broadcasts, most recent first:
-
-```
-list_broadcasts(limit: 10)
-```
-
-### Broadcast engagement tracking
-
-Broadcasts use the existing engagement tracking system. The `broadcastId` is stored as the `sequenceId` on all engagement events, so you can query broadcast stats the same way you query sequence stats:
-
-| Metric      | How to query                                                              |
-| ----------- | ------------------------------------------------------------------------- |
-| Deliveries  | `get_sequence_events(sequenceId: "<broadcastId>", eventType: "delivery")` |
-| Opens       | `get_sequence_events(sequenceId: "<broadcastId>", eventType: "open")`     |
-| Clicks      | `get_sequence_events(sequenceId: "<broadcastId>", eventType: "click")`    |
-| Bounces     | `get_sequence_events(sequenceId: "<broadcastId>", eventType: "bounce")`   |
-| By template | `get_template_events(templateKey: "broadcasts/<name>")`                   |
-
-All queries use GSIs (SequenceIndex or TemplateIndex) for efficient lookups — no table scans.
+- For per-subscriber, per-template, per-sequence, and aggregate delivery metrics, see [MCP server: Engagement tools](/docs/mcp-server#engagement-4).
+- For sending, scheduling, cancelling, and listing broadcasts, see [MCP server: Broadcast tools](/docs/mcp-server#broadcasts-5).

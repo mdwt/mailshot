@@ -202,6 +202,10 @@ function getApiKeyEnvVarForProvider(provider: AiProviderId): string | null {
       return "AI_API_KEY";
     case "bedrock":
       return "AWS_BEARER_TOKEN_BEDROCK";
+    default: {
+      const _exhaustive: never = provider;
+      return _exhaustive;
+    }
   }
 }
 
@@ -223,10 +227,8 @@ export function SettingsClient() {
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
 
-  // AWS connection test
   const [testingAws, setTestingAws] = React.useState(false);
 
-  // Server-driven SES Identities DataTable state
   const [identitiesData, setIdentitiesData] = React.useState<SesIdentitiesPageResponse | null>(
     null,
   );
@@ -244,7 +246,6 @@ export function SettingsClient() {
   const hasIdentitiesRef = React.useRef(false);
   const identitiesAbortRef = React.useRef<AbortController | null>(null);
 
-  // AI provider form state
   const [aiProvider, setAiProvider] = React.useState<AiProviderId>("anthropic");
   const [aiModel, setAiModel] = React.useState("");
   const [customModel, setCustomModel] = React.useState("");
@@ -258,11 +259,9 @@ export function SettingsClient() {
     text: string;
   } | null>(null);
 
-  // Brand kit form state
   const [brandDraft, setBrandDraft] = React.useState<EmailBrandTheme | null>(null);
   const [savingBrand, setSavingBrand] = React.useState(false);
 
-  // Environment (.env) form state
   const [envDraft, setEnvDraft] = React.useState<Record<string, string>>({});
   const [savingEnv, setSavingEnv] = React.useState(false);
 
@@ -315,7 +314,6 @@ export function SettingsClient() {
     void loadSettings();
   }, [loadSettings]);
 
-  // Debounce SES identities search
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
       setIdentitiesQuery((prev) => {
@@ -751,7 +749,6 @@ export function SettingsClient() {
         />
       ) : data ? (
         <div className="grid grid-cols-1 gap-8 md:grid-cols-[200px_1fr]">
-          {/* Clean single-line sidebar navigation */}
           <nav aria-label="Settings sections" className="min-w-0">
             <ul
               role="list"
@@ -789,9 +786,7 @@ export function SettingsClient() {
             </ul>
           </nav>
 
-          {/* Active section content */}
           <div className="flex min-w-0 flex-col gap-6">
-            {/* 1. AWS & SES Connection */}
             {section === "aws" && (
               <section className="flex flex-col gap-6">
                 <div className="flex flex-wrap items-center justify-between gap-4 pb-4 hairline-b">
@@ -827,7 +822,6 @@ export function SettingsClient() {
                   </div>
                 )}
 
-                {/* Borderless recessed well + crisp hairline description list */}
                 <div className="rounded-xl bg-surface-sunken/75 p-5">
                   <dl className="divide-y divide-border-subtle">
                     <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -923,7 +917,6 @@ export function SettingsClient() {
                   </dl>
                 </div>
 
-                {/* SES Quota StatStrip */}
                 {data.ses && (
                   <StatStrip
                     items={[
@@ -947,7 +940,6 @@ export function SettingsClient() {
                   />
                 )}
 
-                {/* Server-driven SES Email Identities DataTable */}
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -1089,7 +1081,6 @@ export function SettingsClient() {
               </section>
             )}
 
-            {/* 2. AI Provider Adapters */}
             {section === "ai" && (
               <section className="flex flex-col gap-6">
                 <div className="flex flex-wrap items-center justify-between gap-4 pb-4 hairline-b">
@@ -1109,7 +1100,6 @@ export function SettingsClient() {
                   </Badge>
                 </div>
 
-                {/* Soft borderless sunken tiles; elevate ONLY the active/selected adapter */}
                 <div
                   role="radiogroup"
                   aria-label="AI provider"
@@ -1153,7 +1143,6 @@ export function SettingsClient() {
                   })}
                 </div>
 
-                {/* Provider configuration form */}
                 <form onSubmit={handleSaveAi} className="flex flex-col gap-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="flex flex-col gap-1.5">
@@ -1202,7 +1191,6 @@ export function SettingsClient() {
                     </div>
                   </div>
 
-                  {/* Provider-specific credential fields in borderless recessed well */}
                   {aiProvider === "bedrock" ? (
                     <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-sunken/75 p-4 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5">
@@ -1369,7 +1357,6 @@ export function SettingsClient() {
               </section>
             )}
 
-            {/* 3. Brand Kit Defaults */}
             {section === "brand" && brandDraft && (
               <section className="flex flex-col gap-6">
                 <div className="flex items-center gap-1.5 pb-4 hairline-b">
@@ -1391,7 +1378,6 @@ export function SettingsClient() {
                   </div>
                 )}
 
-                {/* Compact live email brand preview inside borderless recessed well */}
                 <div className="overflow-hidden rounded-xl bg-surface-sunken/75 p-5">
                   <div
                     className="mx-auto max-w-md border p-5"
@@ -1553,7 +1539,6 @@ export function SettingsClient() {
                     />
                   </div>
 
-                  {/* Footer links */}
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-content-primary">Footer links</span>
@@ -1668,7 +1653,6 @@ export function SettingsClient() {
               </section>
             )}
 
-            {/* 4. Environment (.env) */}
             {section === "env" && (
               <section className="flex flex-col gap-6">
                 <div className="flex flex-wrap items-center justify-between gap-4 pb-4 hairline-b">

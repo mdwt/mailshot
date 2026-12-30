@@ -1,16 +1,16 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { Spec } from "@json-render/core";
 import { renderEmailSpec, STARTER_EMAIL_SPECS } from "@mailshot/email-components";
 import type { EmailBrandTheme, EmailTemplateSpecDocument } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import { errorJson } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
+import { listLocalSequences, saveLocalTemplate } from "@/lib/local-project";
 import {
-  listLocalSequences,
-  saveLocalTemplate,
+  collectStandaloneLocalTemplates,
+  parseSafeTemplateKey,
   type LocalTemplateEntry,
-} from "@/lib/local-project";
+} from "@/lib/local-templates";
 import { getProjectDir, tryGetAdmin } from "@/lib/studio-context";
 
 export const runtime = "nodejs";
@@ -23,53 +23,6 @@ export interface MergedTemplateSummary {
   hasText: boolean;
   hasSpec: boolean;
   updatedAt?: string;
-}
-
-function collectStandaloneLocalTemplates(projectDir: string): LocalTemplateEntry[] {
-  const byKey = new Map<string, LocalTemplateEntry>();
-  const ensure = (key: string): LocalTemplateEntry => {
-    let entry = byKey.get(key);
-    if (!entry) {
-      entry = { key, hasHtml: false, hasSpec: false };
-      byKey.set(key, entry);
-    }
-    return entry;
-  };
-
-  const buildRoot = path.join(projectDir, "build");
-  if (fs.existsSync(buildRoot)) {
-    for (const dirent of fs.readdirSync(buildRoot, { withFileTypes: true })) {
-      if (!dirent.isDirectory()) continue;
-      const templatesDir = path.join(buildRoot, dirent.name, "templates");
-      if (!fs.existsSync(templatesDir)) continue;
-
-      for (const file of fs.readdirSync(templatesDir)) {
-        const fullPath = path.join(templatesDir, file);
-        const stat = fs.statSync(fullPath);
-        if (!stat.isFile()) continue;
-
-        if (file.endsWith(".html")) {
-          const name = file.slice(0, -".html".length);
-          const entry = ensure(`${dirent.name}/${name}`);
-          entry.htmlPath = fullPath;
-          entry.hasHtml = true;
-          entry.updatedAt = stat.mtime.toISOString();
-        } else if (file.endsWith(".txt")) {
-          const name = file.slice(0, -".txt".length);
-          const entry = ensure(`${dirent.name}/${name}`);
-          entry.textPath = fullPath;
-        } else if (file.endsWith(".email.json")) {
-          const name = file.slice(0, -".email.json".length);
-          const entry = ensure(`${dirent.name}/${name}`);
-          entry.specPath = fullPath;
-          entry.hasSpec = true;
-          if (!entry.updatedAt) entry.updatedAt = stat.mtime.toISOString();
-        }
-      }
-    }
-  }
-
-  return [...byKey.values()];
 }
 
 export async function GET() {
@@ -158,7 +111,7 @@ const publishRequestSchema = z.object({
     .trim()
     .min(1, "Template key is required.")
     .refine(
-      (val) => !val.includes("..") && !val.startsWith("/"),
+      (val) => parseSafeTemplateKey(val) !== null,
       "Template key must be a safe relative path (e.g. broadcasts/april-update).",
     ),
   subject: z.string().default(""),
@@ -297,14 +250,6 @@ export async function POST(request: Request) {
       spec: specDoc,
     });
   } catch (err) {
-    const friendly = toFriendlyError(err, "publish the template");
-    return NextResponse.json(
-      {
-        title: friendly.title,
-        error: friendly.message,
-        action: friendly.action,
-      },
-      { status: 500 },
-    );
+    return errorJson(err, "publish the template", 500);
   }
 }

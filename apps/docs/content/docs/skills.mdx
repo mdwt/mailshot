@@ -1,206 +1,175 @@
 ---
-title: Skills & Workflows
-description: Claude Code skills bundled with mailshot for creating, validating, deploying, inspecting, and importing email sequences from natural-language prompts.
+title: Skills and workflows
+description: Eight Claude Code skills shipped in @mailshot/skills for configuring AWS, creating, validating, deploying, inspecting, importing, broadcasting, and tearing down Mailshot stacks.
 ---
 
-Claude Code skills are structured prompts that guide Claude through multi-step workflows. They turn complex operations into single commands.
+Mailshot ships eight Claude Code skills in `@mailshot/skills`. Each skill is a structured `SKILL.md` workflow in `.claude/skills/` that guides Claude Code through multi-step tasks without requiring you to memorize framework internals.
 
 ## Available skills
 
-### /setup-env
+### `/setup-env`
 
-Interactive wizard that configures the `.env` file by discovering real AWS resources.
+Interactive wizard that builds `.env` by discovering real AWS resources.
 
-```
+```text
 /setup-env
 ```
 
-**What it does:**
+Workflow steps:
 
-1. Lists AWS profiles, lets you pick one
-2. Queries STS for account ID and region
-3. Discovers verified SES identities (domains and email addresses)
-4. Walks you through choosing sender details
-5. Discovers existing SES configuration sets
-6. Generates resource names from a prefix
-7. Generates a random HMAC secret for unsubscribe tokens
-8. Writes the `.env` file
-9. Verifies the output
+1. Lists your AWS CLI profiles and lets you pick an existing profile or create a new least-privilege IAM user.
+2. Queries AWS STS for your account ID and region.
+3. Discovers verified SES domains and email identities.
+4. Discovers existing SES configuration sets (or defaults to creating a new one).
+5. Generates stack, table, bucket, event bus, and SNS topic names from a project prefix.
+6. Generates a random 32-byte hex `UNSUBSCRIBE_SECRET` with `openssl rand -hex 32`.
+7. Writes `.env` (asking for confirmation before overwriting an existing file).
+8. Registers `@mailshot/mcp` with Claude Code (`claude mcp add mailshot`).
+9. Verifies that `.env` loads cleanly.
 
-**When to use:** First-time setup, switching AWS accounts, or reconfiguring sender details.
+Sender settings (`fromEmail`, `fromName`, and `replyToEmail`) are configured per sequence in each `sequence.config.ts`, not in `.env`.
 
-### /create-sequence
+### `/create-sequence`
 
-Generates a complete email sequence from a natural language description.
+Generates a complete sequence directory from a plain-English description.
 
+```text
+/create-sequence A trial expiring sequence triggered by trial.expiring: send a
+"trial ending soon" email immediately, a "last chance" email after 2 days,
+and a "trial expired" email after 3 more days
 ```
-/create-sequence A trial expiring sequence triggered by trial.expiring - send a
-"trial ending soon" email immediately, then a "last chance" email after 2 days,
-then a "trial expired" email after 3 more days
-```
 
-**What it generates:**
+Files generated:
 
-- `sequences/<sequenceId>/sequence.config.ts` - Step definitions
-- `sequences/<sequenceId>/src/emails/*.tsx` - React Email templates
-- `sequences/<sequenceId>/src/render.ts` - Build script
+- `sequences/<sequenceId>/sequence.config.ts` with `id`, `sender`, `trigger`, `timeoutMinutes`, `steps`, and optional `transactional`, `events`, and `exitOn`
+- `sequences/<sequenceId>/src/emails/*.tsx` for React Email templates (including separate files for A/B `variants`)
+- `sequences/<sequenceId>/src/render.ts` to render templates into `build/<sequenceId>/templates/`
 - `sequences/<sequenceId>/package.json` and `tsconfig.json`
 
-**What you don't need to edit:**
+CDK discovers sequences automatically from `sequences/*/sequence.config.ts`, so no infrastructure file edits are required. Supported step types are `send` (single or A/B `variants`), `wait`, `choice`, `condition`, and fire-and-forget `events`.
 
-- No CDK changes needed. The CDK auto-discovers sequences from `sequences/*/sequence.config.ts` at deploy time.
+### `/validate-sequence`
 
-**Step types it supports:**
+Checks that one or all sequence configs are valid and ready to deploy.
 
-- `send` - Email with template and subject
-- `wait` - Delay (days, hours, minutes)
-- `choice` - Branch on subscriber attributes (native Step Functions)
-- `condition` - Lambda-based DynamoDB check (has_been_sent, field_exists, field_equals)
-- `events` - Fire-and-forget emails triggered during the sequence
-
-### /validate-sequence
-
-Validates a sequence config is correct and deployable.
-
-```
+```text
 /validate-sequence              # validates all sequences
-/validate-sequence onboarding   # validates one
+/validate-sequence onboarding   # validates one sequence
 ```
 
-**Validation checks (in order):**
+Checks run in order and stop at the first failure:
 
-1. Config file exists
-2. Required fields present (id, trigger, timeoutMinutes, steps)
-3. All steps valid (type-specific validation, recursive through branches)
-4. Collects all templateKeys
-5. Verifies template HTML files exist in `build/`
-6. TypeCheck passes (`pnpm --filter @mailshot/cdk typecheck`)
-7. CDK synth succeeds
+1. Verifies `sequences/<sequenceId>/sequence.config.ts` exists.
+2. Checks required fields (`id`, `sender`, `trigger`, `timeoutMinutes`, and `steps`).
+3. Recursively validates every step (including `choice` branches and `condition` arms).
+4. Collects every referenced `templateKey` from steps and `events`.
+5. Confirms each rendered HTML file exists under `build/<sequenceId>/templates/`.
+6. Runs `pnpm build` to verify TypeScript compilation and template rendering.
+7. Synthesizes the CDK stack to verify CloudFormation generation.
 
-Stops at the first failure with a clear error message and file path.
+### `/inspect-sequence`
 
-### /inspect-sequence
+Read-only health readout for a deployed sequence combining four MCP tools.
 
-Read-only inspection of a deployed sequence — bundles active subscribers, recent engagement, and recent failures into a single view.
-
-```
+```text
 /inspect-sequence              # picks from deployed sequences interactively
-/inspect-sequence onboarding   # jumps straight to that sequence
+/inspect-sequence onboarding   # inspects one sequence directly
 ```
 
-**What it shows (in order):**
+Phases:
 
-1. **Pick a sequence** — if no ID is provided, lists all deployed sequences with `activeExecutionCount` so you can pick.
-2. **Active subscribers** — calls `list_sequence_subscribers` and renders a compact table of `email | startedAt | execution`, newest first.
-3. **Recent engagement** — calls `get_sequence_events(limit=20)` and aggregates by event type ("12 deliveries, 8 opens, 1 click, 0 bounces").
-4. **Recent failures** — calls `get_failed_executions(limit=5)` and surfaces them only if there are any.
-5. **Summary** — one-paragraph health readout that ties the phases together.
+1. Calls `list_sequences` (with active execution counts) if you omit the sequence ID.
+2. Calls `list_sequence_subscribers` and prints active subscribers newest first.
+3. Calls `get_sequence_events(limit=20)` and aggregates recent counts by event type.
+4. Calls `get_failed_executions(limit=5)` and prints any recent Step Functions failures.
+5. Writes a one-paragraph health summary.
 
-**When to use:** Answering "who is in X?", "what's running?", "how is X doing?", or any other "current state of a sequence" question. The skill never mutates data — it's a pure read-only inspection.
+`/inspect-sequence` never mutates subscriber records, executions, or AWS resources.
 
-### /deploy
+### `/deploy`
 
-Full deployment pipeline with validation, build, and deploy.
+Guided build and deployment workflow that always asks for confirmation before changing live AWS resources.
 
-```
+```text
 /deploy
 ```
 
-**Phases:**
+Phases:
 
-1. Validate all sequences (`/validate-sequence`)
-2. Build shared package
-3. Build all sequences (render templates to HTML)
-4. Generate Mermaid diagrams
-5. Verify all template HTML files exist
-6. Build CDK
-7. CDK synth
-8. Show build artifacts and ask for confirmation
-9. `cdk deploy` to AWS
-10. Report stack outputs
+1. Runs `/validate-sequence` across all sequences.
+2. Runs `pnpm build` to compile packages and render templates.
+3. Verifies every referenced `templateKey` exists in `build/<sequenceId>/templates/`.
+4. Runs `pnpm synth` to synthesize CloudFormation with `.env` loaded.
+5. Displays a summary of generated templates and sequences and asks for confirmation.
+6. Runs `pnpm run cdk:deploy` to update the live AWS stack.
+7. Reports the CloudFormation stack outputs.
 
-Always asks for confirmation before the actual deploy step.
+### `/send-broadcast`
 
-### /send-broadcast
+Constructs, previews, confirms, and sends a one-off broadcast to filtered subscribers.
 
-Send a one-off broadcast email to a filtered subset of subscribers. Builds the broadcast payload, validates the template, optionally previews the audience size with a dry run, then invokes `BroadcastFn` directly via Lambda which fans out through SQS for reliable delivery at scale.
-
-```
-/send-broadcast Send our April product update to everyone tagged "product-updates" who is on the pro plan
+```text
+/send-broadcast Send our April product update to subscribers tagged "product-updates" on the pro plan
 ```
 
-**What it asks for:**
+The skill parses `broadcastId`, `templateKey`, `subject`, `sender`, and audience `filters`, then checks S3 with `list_templates`. It runs `send_broadcast` with `dryRun: true` to show the exact audience size and waits for explicit confirmation. After you approve, it sends the broadcast and prints monitoring commands (`get_broadcast`, `list_broadcasts`, and `get_sequence_events`).
 
-- `broadcastId` (kebab-case, generated from the description if not provided)
-- `templateKey` (creates the template if it doesn't exist yet)
-- `subject` (supports Liquid variables)
-- Sender details (`fromEmail`, `fromName`, optional `replyToEmail`)
-- Audience filters (`tags`, `attributes`)
+### `/import-sequence`
 
-**When to use:** product updates, announcements, newsletters, or any one-off email that isn't part of a scheduled sequence.
+Reconstructs a deployed sequence from AWS into local source files.
 
-### /import-sequence
-
-Reconstruct a deployed sequence from AWS into local code — reverses Step Functions state machine ASL back into a `sequence.config.ts`, downloads templates from S3, and rewrites the sequence package files.
-
-```
-/import-sequence                    # lists deployed sequences, prompts for selection
-/import-sequence trial-expiring     # imports a specific sequence
+```text
+/import-sequence                    # lists deployed sequences and prompts
+/import-sequence trial-expiring     # imports one sequence directly
 ```
 
-**When to use:** picking up an inherited project, recovering from accidental local file loss, or auditing what's actually running in production against what's in your repo.
+The skill calls `list_sequences` and `export_sequence` to reverse-parse the deployed Step Functions ASL into `sequence.config.ts`. It downloads HTML templates from S3, writes `src/render.ts`, `package.json`, and `tsconfig.json`, installs dependencies, builds the sequence, and validates it with `/validate-sequence`.
 
-### /teardown
+### `/teardown`
 
-Validate prerequisites and run `cdk destroy` to remove the entire stack from AWS. Asks for explicit confirmation by typing the stack name before destroying anything.
+Guided stack destruction workflow with explicit confirmation.
 
-```
+```text
 /teardown
 ```
 
-**When to use:** sunsetting a project, cleaning up a dev or staging environment, or migrating to a new stack name.
+Phases:
 
-## Installation & updates
+1. Loads `.env` and verifies AWS credentials with STS.
+2. Checks CloudFormation stack status.
+3. Lists running Step Functions executions and lets you stop them before destroying the stack.
+4. Prompts you to choose **stack only** (keeping the retained DynamoDB tables and S3 bucket) or **full teardown** (deleting retained data resources too). You must type the exact stack name to confirm.
+5. Runs `dotenv -- npx cdk destroy --force`.
+6. Empties and deletes the S3 bucket and both DynamoDB tables if you chose full teardown.
+7. Confirms that the stack (and deleted resources, if selected) no longer exist.
 
-Skills are published as the [`@mailshot/skills`](https://www.npmjs.com/package/@mailshot/skills) npm package and shipped to scaffolded projects automatically:
+## Install and update skills
 
-1. **Initial scaffold** — `npx create-mailshot my-project` drops the canonical `SKILL.md` files into `<project>/.claude/skills/` and adds `@mailshot/skills` to your project's `devDependencies`.
-2. **Auto-sync on install** — your project's `package.json` includes `"postinstall": "mailshot-sync-skills --silent"`, so any `pnpm install` (including `pnpm update @mailshot/skills`) refreshes `.claude/skills/` from the package contents. No manual steps after a framework upgrade.
-3. **Manual refresh** — run `pnpm sync-skills` whenever you want to bump skills explicitly.
-4. **From Claude** — say "sync my skills" and Claude calls the `sync_skills` MCP tool, which runs the same code path against the current project root.
+Skills are published in [`@mailshot/skills`](https://www.npmjs.com/package/@mailshot/skills) and synced into scaffolded projects automatically:
 
-Sync **always overwrites** local edits to skill files. The sync logic is intentionally minimal — no hash checks, no diffing, no `--force` flag — git is the safety net. If you've hand-edited a skill and want to keep your changes, save them in a different filename or commit them before upgrading.
+- **Initial scaffold.** `npx create-mailshot my-project` copies the canonical `SKILL.md` files into `.claude/skills/` and adds `@mailshot/skills` to `devDependencies`.
+- **Auto-sync on install.** Your project's `package.json` runs `"postinstall": "mailshot-sync-skills --silent"`, so every `pnpm install` refreshes `.claude/skills/`.
+- **Manual refresh.** Run `pnpm sync-skills` from your terminal at any time.
+- **From Claude Code.** Ask Claude to sync your skills, which calls the `sync_skills` MCP tool against your project root.
 
-## The AI-native workflow
+Sync always overwrites existing files in `.claude/skills/`. Commit any custom edits to Git or save custom skills under a different directory name before running sync.
 
-These skills, combined with the MCP server, enable a complete AI-driven email operations workflow:
+## End-to-end Claude Code workflow
 
+```text
+Describe a sequence in plain English
+        │
+        ▼
+/create-sequence ──→ generates config, templates, and render script
+        │
+        ▼
+/validate-sequence ──→ catches schema, template, and synth errors
+        │
+        ▼
+/deploy ──→ builds, previews artifacts, and deploys to AWS
+        │
+        ▼
+MCP tools ──→ inspect subscribers, query engagement, and send broadcasts
 ```
-Describe a sequence in English
-        │
-        ▼
-/create-sequence ──→ generates all code
-        │
-        ▼
-/validate-sequence ──→ catches errors before deploy
-        │
-        ▼
-/deploy ──→ builds, verifies, deploys to AWS
-        │
-        ▼
-MCP tools ──→ manage subscribers, query engagement, preview templates
-```
 
-No code editor needed. No AWS console needed. No email SaaS dashboard needed. You describe what you want, Claude generates the code, validates it, deploys it, and then manages it - all through conversation.
-
-## How skills work
-
-Skills are markdown files in `.claude/skills/`. Each contains:
-
-- A description of what the skill does
-- Step-by-step instructions for Claude to follow
-- File templates and validation rules
-
-When you type `/create-sequence`, Claude Code loads the skill's `SKILL.md` and follows the instructions as a structured workflow. The skill provides the domain knowledge (file structure, types, conventions) so Claude can generate correct code without you knowing the framework internals.
-
-The canonical sources live in the [`@mailshot/skills`](https://www.npmjs.com/package/@mailshot/skills) package — a content-only npm package that ships eight `SKILL.md` files plus a small `mailshot-sync-skills` bin. The bin walks the package's `skills/` directory and copies each `SKILL.md` into your project's `.claude/skills/<name>/SKILL.md`. That same code path is also exposed as the `sync_skills` MCP tool, so Claude can refresh the directory on demand from inside any session.
+Every skill file lives in `.claude/skills/<name>/SKILL.md` and ships from `@mailshot/skills` along with the `mailshot-sync-skills` CLI binary.

@@ -1,3 +1,5 @@
+import { parsePositiveInt } from "@mailshot/shared";
+
 export interface ResolvedConfig {
   tableName: string;
   eventsTableName: string;
@@ -27,7 +29,7 @@ export function resolveConfig(): ResolvedConfig {
     unsubscribeBaseUrl: process.env.UNSUBSCRIBE_BASE_URL ?? "",
     unsubscribeSecret: process.env.UNSUBSCRIBE_SECRET ?? "",
     eventBusName: process.env.EVENT_BUS_NAME ?? "",
-    dataTtlDays: process.env.DATA_TTL_DAYS ? parseInt(process.env.DATA_TTL_DAYS, 10) : undefined,
+    dataTtlDays: parsePositiveInt(process.env.DATA_TTL_DAYS),
     replyForwardTo: process.env.REPLY_FORWARD_TO || undefined,
   };
 }

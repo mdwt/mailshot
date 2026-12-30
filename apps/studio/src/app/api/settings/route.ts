@@ -1,9 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createDefaultAiRegistry } from "@mailshot/ai";
-import { DEFAULT_BRAND_THEME } from "@mailshot/sdk/admin";
-import type { AiProviderConfig, AiProviderId, EmailBrandTheme } from "@mailshot/shared";
-import { formatFriendlyError, toFriendlyError } from "@/lib/errors";
+import {
+  AI_PROVIDER_IDS,
+  DEFAULT_BRAND_THEME,
+  isValidEnvKey,
+  type AiProviderConfig,
+  type AiProviderId,
+  type EmailBrandTheme,
+} from "@mailshot/shared";
+import { errorJson } from "@/lib/api-helpers";
+import { formatFriendlyError } from "@/lib/errors";
 import { writeProjectEnv } from "@/lib/local-project";
 import {
   getAiConfig,
@@ -68,18 +75,6 @@ const brandThemeSchema = z.object({
     )
     .optional(),
 });
-
-function errorJson(err: unknown, context: string, status: number) {
-  const friendly = toFriendlyError(err, context);
-  return NextResponse.json(
-    {
-      title: friendly.title,
-      error: friendly.message,
-      action: friendly.action,
-    },
-    { status },
-  );
-}
 
 async function buildSettingsPayload() {
   const mode = getStudioMode();
@@ -230,7 +225,7 @@ export async function PUT(request: Request) {
 
     const sanitizedUpdates: Record<string, string | null> = {};
     for (const [key, value] of Object.entries(rawEnv as Record<string, unknown>)) {
-      if (!WRITABLE_ENV_KEYS.has(key)) continue;
+      if (!isValidEnvKey(key) || !WRITABLE_ENV_KEYS.has(key)) continue;
       if (value === null) {
         sanitizedUpdates[key] = null;
       } else if (typeof value === "string") {
@@ -282,13 +277,7 @@ export async function PUT(request: Request) {
 
     if (target === "ai") {
       const overrides = (body.aiOverrides ?? {}) as Partial<AiProviderConfig>;
-      const validProviders = new Set<AiProviderId>([
-        "anthropic",
-        "bedrock",
-        "openai",
-        "google",
-        "openai-compatible",
-      ]);
+      const validProviders = new Set<AiProviderId>(AI_PROVIDER_IDS);
       const providerOverride =
         overrides.provider && validProviders.has(overrides.provider)
           ? overrides.provider

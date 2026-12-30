@@ -34,8 +34,11 @@ export const studioTableFeatures = tableFeatures({
 
 export type StudioTableFeatures = typeof studioTableFeatures;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type DataTableColumnDef<TData extends RowData> = ColumnDef<StudioTableFeatures, TData, any>;
+export type DataTableColumnDef<TData extends RowData> = ColumnDef<
+  StudioTableFeatures,
+  TData,
+  unknown
+>;
 
 export type { OnChangeFn, RowSelectionState, SortingState };
 
@@ -231,7 +234,6 @@ export function DataTable<TData extends RowData>({
         </div>
       )}
 
-      {/* Table canvas: zero outer box/border, horizontal hairlines only, two-div overflow wrapper */}
       <div className="relative">
         <div
           className={cn(
@@ -406,7 +408,6 @@ export function DataTable<TData extends RowData>({
         </div>
       </div>
 
-      {/* Pagination footer */}
       {pagination && !showSkeleton && (
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-content-secondary">
           <div className="flex items-center gap-3 tabular-nums">

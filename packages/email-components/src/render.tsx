@@ -24,11 +24,7 @@ export function createEmailRegistry(themeOverrides?: Partial<EmailBrandTheme>) {
     ...createFooterComponents(theme),
     ...createLayoutComponents(theme),
   };
-  return defineRegistry(mailshotCustomCatalog, {
-    components: components as unknown as Parameters<
-      typeof defineRegistry<typeof mailshotCustomCatalog>
-    >[1]["components"],
-  });
+  return defineRegistry(mailshotCustomCatalog, { components });
 }
 
 export interface RenderedEmailOutput {

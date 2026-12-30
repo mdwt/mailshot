@@ -4,6 +4,12 @@ import {
   pascalCase,
   unpascalCase,
   sequenceStateMachineName,
+  formatFromAddress,
+  emptyCounters,
+  parsePositiveInt,
+  isValidEnvKey,
+  formatEnvValue,
+  parseEnvContent,
   durationToSeconds,
   secondsToDuration,
   htmlToPlainText,
@@ -69,5 +75,65 @@ describe("htmlToPlainText", () => {
     expect(text).toContain("Unsubscribe ({{ unsubscribeUrl }})");
     expect(text).not.toContain("<style>");
     expect(text).not.toContain("<strong>");
+  });
+});
+
+describe("formatFromAddress", () => {
+  it("formats name and email and quotes special display names", () => {
+    expect(formatFromAddress("Mailshot", "hi@mailshot.dev")).toBe("Mailshot <hi@mailshot.dev>");
+    expect(formatFromAddress("Acme, Inc.", "hi@acme.com")).toBe('"Acme, Inc." <hi@acme.com>');
+    expect(formatFromAddress("", "hi@mailshot.dev")).toBe("hi@mailshot.dev");
+    expect(formatFromAddress("Bad\r\nName", "hi@mailshot.dev\n")).toBe("BadName <hi@mailshot.dev>");
+  });
+});
+
+describe("emptyCounters", () => {
+  it("returns zeroed counters for all engagement metrics", () => {
+    expect(emptyCounters()).toEqual({
+      deliveryCount: 0,
+      openCount: 0,
+      clickCount: 0,
+      bounceCount: 0,
+      complaintCount: 0,
+      replyCount: 0,
+      unsubscribeCount: 0,
+    });
+  });
+});
+
+describe("parsePositiveInt", () => {
+  it("parses strictly positive base-10 integers only", () => {
+    expect(parsePositiveInt("30")).toBe(30);
+    expect(parsePositiveInt(" 10 ")).toBe(10);
+    expect(parsePositiveInt("0")).toBeUndefined();
+    expect(parsePositiveInt("-5")).toBeUndefined();
+    expect(parsePositiveInt("30days")).toBeUndefined();
+    expect(parsePositiveInt("1.5")).toBeUndefined();
+    expect(parsePositiveInt("")).toBeUndefined();
+    expect(parsePositiveInt(undefined)).toBeUndefined();
+  });
+});
+
+describe("env helpers", () => {
+  it("validates env keys and roundtrips special characters", () => {
+    expect(isValidEnvKey("STACK_NAME")).toBe(true);
+    expect(isValidEnvKey("AWS_REGION_2")).toBe(true);
+    expect(isValidEnvKey("bad-key")).toBe(false);
+    expect(isValidEnvKey("KEY\nINJECT=1")).toBe(false);
+
+    const values = {
+      SIMPLE: "us-east-1",
+      WITH_SPACES: "Acme Corp",
+      WITH_QUOTES: 'He said "hello" \\ world',
+      WITH_HASH: "foo#bar",
+      EMPTY: "",
+    };
+    const serialized = Object.entries(values)
+      .map(([k, v]) => `${k}=${formatEnvValue(v)}`)
+      .join("\n");
+    expect(parseEnvContent(`# comment\n${serialized}\nSINGLE='a b'\n`)).toEqual({
+      ...values,
+      SINGLE: "a b",
+    });
   });
 });

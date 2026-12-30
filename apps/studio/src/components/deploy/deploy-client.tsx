@@ -106,8 +106,12 @@ function getStatusBadge(status: StepState["status"]): {
       return { label: "Passed", tone: "success" };
     case "failed":
       return { label: "Failed", tone: "danger" };
-    default:
+    case "idle":
       return { label: "Idle", tone: "neutral" };
+    default: {
+      const _exhaustive: never = status;
+      return _exhaustive;
+    }
   }
 }
 
@@ -129,10 +133,8 @@ export function DeployClient() {
     React.useState<Record<AnyDeployStepId, StepState>>(createInitialStepStates);
   const [runningStep, setRunningStep] = React.useState<AnyDeployStepId | null>(null);
 
-  // Deploy confirmation dialog
   const [deployConfirmOpen, setDeployConfirmOpen] = React.useState(false);
 
-  // Teardown confirmation dialog
   const [teardownOpen, setTeardownOpen] = React.useState(false);
   const [teardownInput, setTeardownInput] = React.useState("");
 
@@ -320,7 +322,6 @@ export function DeployClient() {
         />
       ) : (
         <>
-          {/* Borderless recessed workspace context strip */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-sunken/75 px-4 py-3 text-xs">
             <div className="flex min-w-0 items-center gap-2">
               <Terminal className="size-4 shrink-0 text-content-tertiary" aria-hidden="true" />
@@ -333,7 +334,6 @@ export function DeployClient() {
             </div>
           </div>
 
-          {/* Horizontal 4-column hairline-divided pipeline strip directly on canvas */}
           <div className="grid grid-cols-1 divide-y divide-border-subtle hairline-t hairline-b lg:grid-cols-4 lg:divide-x lg:divide-y-0">
             {PIPELINE_STEPS.map((step) => {
               const state = steps[step.id];
@@ -410,7 +410,6 @@ export function DeployClient() {
             })}
           </div>
 
-          {/* Terminal output inside borderless recessed well */}
           <section aria-label="Pipeline logs" className="flex flex-col gap-3">
             <h2 className="text-sm font-semibold text-content-primary">Pipeline output</h2>
             <div className="rounded-xl bg-surface-sunken p-4">
@@ -492,7 +491,6 @@ export function DeployClient() {
             </div>
           </section>
 
-          {/* Calm hairline-top danger section directly on canvas */}
           <section
             aria-label="Teardown stack"
             className="mt-2 flex flex-col gap-4 pt-6 hairline-t sm:flex-row sm:items-center sm:justify-between"
@@ -527,7 +525,6 @@ export function DeployClient() {
         </>
       )}
 
-      {/* Confirm Deploy Dialog */}
       <Dialog open={deployConfirmOpen} onOpenChange={setDeployConfirmOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -557,7 +554,6 @@ export function DeployClient() {
         </DialogContent>
       </Dialog>
 
-      {/* Confirm Teardown Dialog */}
       <Dialog open={teardownOpen} onOpenChange={setTeardownOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>

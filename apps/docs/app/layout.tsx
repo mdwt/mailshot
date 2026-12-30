@@ -8,9 +8,9 @@ import type { ReactNode } from "react";
 
 const baseUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://mailshot.dev";
 
-const siteTitle = "Mailshot — AI-native email marketing on AWS";
+const siteTitle = "Mailshot: AI-native email marketing on AWS";
 const siteDescription =
-  "AI-native email marketing on AWS. Design emails with AI, build Step Functions sequences, and send broadcasts from your coding agent via MCP or Mailshot Studio — near-free to run with no contact limits.";
+  "AI-native email marketing on AWS. Design emails with AI, build Step Functions sequences, and send broadcasts from your coding agent via MCP or Mailshot Studio. Pay only AWS usage with no contact limits.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),
@@ -169,7 +169,7 @@ const jsonLd = {
           name: "What is Mailshot?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Mailshot is an MIT-licensed, open-source serverless email platform that runs inside your own AWS account. It pairs AWS SES, Step Functions, EventBridge Scheduler, and DynamoDB with Mailshot Studio — a Next.js AI email design studio, visual workflow editor, subscriber manager, deliverability dashboard, TypeScript SDK, and 25-tool MCP server.",
+            text: "Mailshot is an MIT-licensed, open-source serverless email platform that runs inside your own AWS account. It pairs AWS SES, Step Functions, EventBridge Scheduler, and DynamoDB with Mailshot Studio, a Next.js AI email design studio, visual workflow editor, subscriber manager, deliverability dashboard, TypeScript SDK, and 25-tool MCP server.",
           },
         },
         {
@@ -177,7 +177,7 @@ const jsonLd = {
           name: "How does AI email generation work in Mailshot Studio?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Mailshot Studio uses a structured component catalog of 56 production-tested React Email blocks. When you prompt the AI designer, it streams valid TSX templates using your brand tokens and catalog blocks, compiles them live for desktop and mobile preview, and lets you inspect or edit the React Email source directly before sending.",
+            text: "Mailshot Studio uses a structured catalog of 56 email components from @mailshot/email-components. When you prompt the AI designer, it streams validated @json-render JSON specs using your brand theme and catalog blocks, renders live desktop and mobile HTML plus plain-text previews, and lets you inspect or edit the JSON spec before saving or sending.",
           },
         },
         {
@@ -185,15 +185,15 @@ const jsonLd = {
           name: "What does it cost to run Mailshot on AWS?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Mailshot itself is free and MIT-licensed. You only pay standard AWS usage directly in your account: SES costs $0.10 per 1,000 emails, and DynamoDB on-demand, Lambda, Step Functions, and EventBridge Scheduler scale to zero when idle — typically a few dollars per month for tens of thousands of emails with zero per-seat or contact-tier markup.",
+            text: "Mailshot is free and MIT-licensed, so you pay only standard AWS usage directly in your account. Amazon SES costs $0.10 per 1,000 emails, while DynamoDB on-demand, Lambda, Step Functions, and EventBridge Scheduler scale to zero when idle. Total AWS spend is typically a few dollars per month for tens of thousands of emails, with no per-seat or contact-tier markup.",
           },
         },
         {
           "@type": "Question",
-          name: "Which AI providers are supported?",
+          name: "Which AI providers does Mailshot Studio support?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Mailshot Studio implements a clean Ports & Adapters AI layer with built-in adapters for Anthropic Claude, AWS Bedrock (keeping prompts inside your AWS account with IAM auth), OpenAI, and Google Gemini. You can switch providers or models from Settings without changing templates or workflows.",
+            text: "Mailshot Studio uses a Ports and Adapters layer in @mailshot/ai with built-in adapters for Anthropic Claude, AWS Bedrock (keeping prompts inside your AWS account with IAM auth), OpenAI, Google Gemini, and OpenAI-compatible gateways such as Ollama, LiteLLM, OpenRouter, and Vercel AI Gateway. You can switch providers or models from Settings without changing templates or workflows.",
           },
         },
         {
@@ -201,7 +201,7 @@ const jsonLd = {
           name: "Can I run Mailshot Studio locally or deploy it to Vercel?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Yes. Mailshot Studio is a standard Next.js application that connects to your deployed AWS stack over IAM credentials. You can run it locally during development with a single command or deploy it to Vercel, AWS Amplify, or any Node.js container host behind your team's authentication.",
+            text: "Yes. Mailshot Studio is a standard Next.js application that connects to your deployed AWS stack over IAM credentials. Run it locally on loopback (127.0.0.1) during development with pnpm studio, or deploy it in cloud mode to Vercel, AWS Amplify, or any Node.js host behind your team's authentication.",
           },
         },
         {
@@ -209,7 +209,7 @@ const jsonLd = {
           name: "How does Mailshot compare to hosted email SaaS platforms?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Unlike hosted email SaaS tools that charge escalating contact-tier fees and keep subscriber data on third-party servers, Mailshot gives you full ownership of your AWS SES reputation, DynamoDB subscriber data, and React Email codebase while still providing a visual AI studio, scheduled broadcasts, Step Functions sequences, analytics, and MCP automation.",
+            text: "Hosted email SaaS tools charge escalating contact-tier fees and store subscriber data on third-party servers. Mailshot gives you full ownership of your AWS SES reputation, DynamoDB subscriber tables, and email templates while still providing an AI design studio, scheduled broadcasts, Step Functions sequences, analytics, and MCP automation.",
           },
         },
       ],

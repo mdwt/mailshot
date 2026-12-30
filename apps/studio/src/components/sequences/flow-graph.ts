@@ -124,6 +124,10 @@ function estimateNodeSize(node: WorkflowFlowNode): { width: number; height: numb
       return { width: NODE_WIDTH, height: 90 };
     case "end":
       return { width: 176, height: 38 };
+    default: {
+      const _exhaustive: never = data;
+      return _exhaustive;
+    }
   }
 }
 
@@ -207,112 +211,131 @@ export function buildFlowGraph(
       const step = steps[i]!;
       const path = `${containerPath}.${i}`;
 
-      if (step.type === "send") {
-        const variants = step.variants ?? [];
-        const variantMetrics = variants.map((v) => options.funnelByTemplate[v.templateKey] ?? null);
-        const singleMetric = step.templateKey
-          ? (options.funnelByTemplate[step.templateKey] ?? null)
-          : null;
+      switch (step.type) {
+        case "send": {
+          const variants = step.variants ?? [];
+          const variantMetrics = variants.map(
+            (v) => options.funnelByTemplate[v.templateKey] ?? null,
+          );
+          const singleMetric = step.templateKey
+            ? (options.funnelByTemplate[step.templateKey] ?? null)
+            : null;
 
-        nodes.push({
-          id: path,
-          type: "sendNode",
-          position: { x: 0, y: 0 },
-          data: {
-            kind: "send",
-            path,
-            step,
-            showStats: options.showStats,
-            singleMetric,
-            variantMetrics,
-            leadingVariantIndex: options.showStats ? findLeadingVariant(variantMetrics) : null,
-            selected: options.selectedNodeId === path,
-          },
-        });
-        for (const conn of current) pushEdge(conn, path);
-        current = [{ sourceId: path }];
-      } else if (step.type === "wait") {
-        nodes.push({
-          id: path,
-          type: "waitNode",
-          position: { x: 0, y: 0 },
-          data: {
-            kind: "wait",
-            path,
-            step,
-            selected: options.selectedNodeId === path,
-          },
-        });
-        for (const conn of current) pushEdge(conn, path);
-        current = [{ sourceId: path }];
-      } else if (step.type === "condition") {
-        nodes.push({
-          id: path,
-          type: "conditionNode",
-          position: { x: 0, y: 0 },
-          data: {
-            kind: "condition",
-            path,
-            step,
-            selected: options.selectedNodeId === path,
-          },
-        });
-        for (const conn of current) pushEdge(conn, path);
-
-        const nextLeaves: IncomingConnection[] = [];
-        const yesIncoming: IncomingConnection[] = [
-          { sourceId: path, label: "Yes", tone: "success" },
-        ];
-        if (step.then.length > 0) {
-          nextLeaves.push(...walkSteps(step.then, `${path}.then`, yesIncoming));
-        } else {
-          nextLeaves.push(...yesIncoming);
+          nodes.push({
+            id: path,
+            type: "sendNode",
+            position: { x: 0, y: 0 },
+            data: {
+              kind: "send",
+              path,
+              step,
+              showStats: options.showStats,
+              singleMetric,
+              variantMetrics,
+              leadingVariantIndex: options.showStats ? findLeadingVariant(variantMetrics) : null,
+              selected: options.selectedNodeId === path,
+            },
+          });
+          for (const conn of current) pushEdge(conn, path);
+          current = [{ sourceId: path }];
+          break;
         }
-
-        const noIncoming: IncomingConnection[] = [{ sourceId: path, label: "No", tone: "neutral" }];
-        if (step.else && step.else.length > 0) {
-          nextLeaves.push(...walkSteps(step.else, `${path}.else`, noIncoming));
-        } else {
-          nextLeaves.push(...noIncoming);
+        case "wait": {
+          nodes.push({
+            id: path,
+            type: "waitNode",
+            position: { x: 0, y: 0 },
+            data: {
+              kind: "wait",
+              path,
+              step,
+              selected: options.selectedNodeId === path,
+            },
+          });
+          for (const conn of current) pushEdge(conn, path);
+          current = [{ sourceId: path }];
+          break;
         }
+        case "condition": {
+          nodes.push({
+            id: path,
+            type: "conditionNode",
+            position: { x: 0, y: 0 },
+            data: {
+              kind: "condition",
+              path,
+              step,
+              selected: options.selectedNodeId === path,
+            },
+          });
+          for (const conn of current) pushEdge(conn, path);
 
-        current = nextLeaves;
-      } else if (step.type === "choice") {
-        nodes.push({
-          id: path,
-          type: "choiceNode",
-          position: { x: 0, y: 0 },
-          data: {
-            kind: "choice",
-            path,
-            step,
-            selected: options.selectedNodeId === path,
-          },
-        });
-        for (const conn of current) pushEdge(conn, path);
-
-        const nextLeaves: IncomingConnection[] = [];
-        for (let bIdx = 0; bIdx < step.branches.length; bIdx += 1) {
-          const branch = step.branches[bIdx]!;
-          const label = branch.value ? `== "${branch.value}"` : `Branch ${bIdx + 1}`;
-          const branchIncoming: IncomingConnection[] = [{ sourceId: path, label, tone: "accent" }];
-          if (branch.steps.length > 0) {
-            nextLeaves.push(...walkSteps(branch.steps, `${path}.branch.${bIdx}`, branchIncoming));
+          const nextLeaves: IncomingConnection[] = [];
+          const yesIncoming: IncomingConnection[] = [
+            { sourceId: path, label: "Yes", tone: "success" },
+          ];
+          if (step.then.length > 0) {
+            nextLeaves.push(...walkSteps(step.then, `${path}.then`, yesIncoming));
           } else {
-            nextLeaves.push(...branchIncoming);
+            nextLeaves.push(...yesIncoming);
           }
-        }
 
-        const defaultIncoming: IncomingConnection[] = [
-          { sourceId: path, label: "Default", tone: "neutral" },
-        ];
-        if (step.default && step.default.length > 0) {
-          nextLeaves.push(...walkSteps(step.default, `${path}.default`, defaultIncoming));
-        } else {
-          nextLeaves.push(...defaultIncoming);
-        }
+          const noIncoming: IncomingConnection[] = [
+            { sourceId: path, label: "No", tone: "neutral" },
+          ];
+          if (step.else && step.else.length > 0) {
+            nextLeaves.push(...walkSteps(step.else, `${path}.else`, noIncoming));
+          } else {
+            nextLeaves.push(...noIncoming);
+          }
 
-        current = nextLeaves;
+          current = nextLeaves;
+          break;
+        }
+        case "choice": {
+          nodes.push({
+            id: path,
+            type: "choiceNode",
+            position: { x: 0, y: 0 },
+            data: {
+              kind: "choice",
+              path,
+              step,
+              selected: options.selectedNodeId === path,
+            },
+          });
+          for (const conn of current) pushEdge(conn, path);
+
+          const nextLeaves: IncomingConnection[] = [];
+          for (let bIdx = 0; bIdx < step.branches.length; bIdx += 1) {
+            const branch = step.branches[bIdx]!;
+            const label = branch.value ? `== "${branch.value}"` : `Branch ${bIdx + 1}`;
+            const branchIncoming: IncomingConnection[] = [
+              { sourceId: path, label, tone: "accent" },
+            ];
+            if (branch.steps.length > 0) {
+              nextLeaves.push(...walkSteps(branch.steps, `${path}.branch.${bIdx}`, branchIncoming));
+            } else {
+              nextLeaves.push(...branchIncoming);
+            }
+          }
+
+          const defaultIncoming: IncomingConnection[] = [
+            { sourceId: path, label: "Default", tone: "neutral" },
+          ];
+          if (step.default && step.default.length > 0) {
+            nextLeaves.push(...walkSteps(step.default, `${path}.default`, defaultIncoming));
+          } else {
+            nextLeaves.push(...defaultIncoming);
+          }
+
+          current = nextLeaves;
+          break;
+        }
+        default: {
+          const _exhaustive: never = step;
+          return _exhaustive;
+        }
       }
     }
 
@@ -336,7 +359,6 @@ export function buildFlowGraph(
     pushEdge(leaf, "end");
   }
 
-  // Run Dagre layout (top-to-bottom vertical flow)
   const graph = new dagre.graphlib.Graph();
   graph.setDefaultEdgeLabel(() => ({}));
   graph.setGraph({

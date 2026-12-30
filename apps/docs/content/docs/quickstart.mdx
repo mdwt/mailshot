@@ -1,39 +1,43 @@
 ---
 title: Quickstart
-description: Scaffold a new Mailshot project with create-mailshot, launch Mailshot Studio, configure AWS and optional AI providers, and deploy your first email flow.
+description: Scaffold a Mailshot project, configure AWS, launch Mailshot Studio, deploy your first sequence, and emit an event with @mailshot/sdk.
 ---
+
+In this tutorial, you scaffold a Mailshot workspace, configure AWS, launch Mailshot Studio locally, deploy a sequence to your AWS account, and emit your first event from TypeScript.
 
 ## Prerequisites
 
-- AWS account with SES configured (production mode to email arbitrary recipients; sandbox works for verified test addresses)
-- Node.js 22+
+- An AWS account with Amazon SES configured (sandbox works for verified test addresses; production access is required for arbitrary recipients)
+- Node.js 22 or newer
 - pnpm
-- Optional: an AI provider API key (Anthropic, OpenAI, Google Gemini, OpenAI-compatible gateway) or AWS Bedrock access for the AI Email Design Studio
-- Optional: [Claude Code](https://claude.ai/code) if you want conversational terminal workflows via `@mailshot/mcp` and `@mailshot/skills`
+- AWS CLI configured with a profile that can deploy CDK stacks, and CDK bootstrapped in your target region (`cdk bootstrap`)
 
-## 1. Scaffold a project
+## 1. Scaffold a workspace
+
+Run `create-mailshot` with your project directory name:
 
 ```bash
 npx create-mailshot my-project
 cd my-project
 ```
 
-This creates a TypeScript monorepo wired up with:
-
-- AWS CDK stack entry point (`bin/` + `@mailshot/cdk`) and sequence auto-discovery
-- `@mailshot/studio` (`pnpm studio`) for the local visual dashboard & AI Email Designer
-- `@mailshot/email-components` (56 React Email blocks + 6 presets) and `@mailshot/sdk`
-- `.claude/skills/` synced from `@mailshot/skills` for Claude Code workflows
+The CLI creates `my-project/` with a CDK entry point (`bin/app.ts`), `@mailshot/studio`, `@mailshot/email-components`, `@mailshot/sdk`, and `.claude/skills/`. Verify the generated `package.json` and `.env.example` exist in `my-project/`.
 
 ## 2. Configure your environment
 
-Copy `.env.example` to `.env` (or run `/setup-env` inside `claude` to discover your AWS profile and SES identities interactively):
+Copy `.env.example` to `.env`:
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in your AWS stack settings:
+Generate a 32-byte hex secret for signing unsubscribe links:
+
+```bash
+openssl rand -hex 32
+```
+
+Open `.env` and fill in your AWS account, region, resource names, and generated `UNSUBSCRIBE_SECRET`:
 
 ```bash
 AWS_PROFILE=default
@@ -46,55 +50,41 @@ TEMPLATE_BUCKET_NAME=mailshot-templates-mycompany
 EVENT_BUS_NAME=mailshot-bus
 SES_CONFIG_SET_NAME=mailshot-config
 SNS_TOPIC_NAME=mailshot-ses-notifications
-UNSUBSCRIBE_SECRET=<generate with: openssl rand -hex 32>
+UNSUBSCRIBE_SECRET=<paste your 64-character hex string>
 ```
 
-### Optional: AI Email Design Studio provider
-
-To generate and edit React Email templates conversationally in Mailshot Studio, add any supported provider to `.env` (or leave it unset to use AWS Bedrock with your configured `AWS_PROFILE` and `REGION`):
+If you want to use the AI email designer in Mailshot Studio, also add one AI provider key to `.env` (or leave it unset to use AWS Bedrock with your `AWS_PROFILE`):
 
 ```bash
-# Pick one: anthropic | bedrock | openai | google | openai-compatible
 AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=sk-ant-...
-
-# Or OpenAI:
-# AI_PROVIDER=openai
-# OPENAI_API_KEY=sk-...
-
-# Or Google Gemini:
-# AI_PROVIDER=google
-# GOOGLE_GENERATIVE_AI_API_KEY=...
-
-# Or Ollama / LiteLLM / OpenRouter / Vercel AI Gateway:
-# AI_PROVIDER=openai-compatible
-# AI_BASE_URL=http://localhost:11434/v1
-# AI_MODEL=qwen2.5:14b
 ```
 
-See [Mailshot Studio — AI Provider Configuration](/docs/studio#ai-provider-configuration-ports--adapters) for all adapter options and runtime model switching.
+See [Mailshot Studio AI providers](/docs/studio#ai-provider-configuration) for OpenAI, Google Gemini, AWS Bedrock, and OpenAI-compatible gateway options.
 
 ## 3. Launch Mailshot Studio
 
-Start the local studio on `http://localhost:3333`:
+Start Mailshot Studio on loopback (`127.0.0.1`) port `3333`:
 
 ```bash
 pnpm studio
 ```
 
-From Studio you can:
+The terminal prints the local URL:
 
-- Open **Studio** (`/studio`) to design templates with AI, attach reference images/GIFs, browse the 56-block library or 6 starter presets, and preview rendered HTML + plain text with sample or live subscriber data.
-- Open **Sequences** (`/sequences`) to inspect or create visual workflow definitions.
-- Open **Deploy** (`/deploy`) to validate, build, diff, and deploy your CDK stack to AWS.
+```text
+Mailshot Studio (local)
+  URL:     http://127.0.0.1:3333
+  Project: /path/to/my-project
+```
 
-## 4. Create & deploy your first sequence
+Open `http://127.0.0.1:3333` in your browser. Visit `/studio` to browse the 56 email components and 6 starter presets, or visit `/sequences` to inspect your local workflows.
 
-You can author sequences in whichever way you prefer:
+## 4. Create and deploy a sequence
 
-### Option A: Visual + code-first (Studio & CLI)
+Create a sequence directory under `sequences/welcome/` (or create one from the New Workflow dialog in Mailshot Studio) with a `sequence.config.ts` file and rendered templates under `src/emails/`. See [Sequences](/docs/sequences) for the full `SequenceDefinition` shape.
 
-Create a sequence under `sequences/<sequence-id>/` (or via the New Workflow dialog in Mailshot Studio), edit `sequence.config.ts` and your templates, then deploy from `/deploy` in Studio or via CLI:
+Build all templates, synthesize CloudFormation, and deploy the stack to AWS:
 
 ```bash
 pnpm build
@@ -102,46 +92,50 @@ pnpm synth
 pnpm cdk:deploy
 ```
 
-### Option B: Claude Code (`/create-sequence` & `/deploy`)
+`pnpm build` renders your sequence templates into `build/<sequenceId>/templates/`. `pnpm synth` validates the stack and writes CloudFormation templates. `pnpm cdk:deploy` creates the DynamoDB tables, S3 bucket, Lambda handlers, Step Functions state machines, and EventBridge rules.
 
-```bash
-claude
+When deployment finishes, CDK prints the stack outputs in your terminal:
+
+```text
+Outputs:
+Mailshot.TableName = Mailshot
+Mailshot.TemplateBucket = mailshot-templates-mycompany
+Mailshot.UnsubscribeUrl = https://...lambda-url.us-east-1.on.aws/
+Mailshot.EventBusName = mailshot-bus
+Mailshot.BroadcastFnName = Mailshot-broadcast
+Mailshot.BroadcastFnArn = arn:aws:lambda:us-east-1:123456789012:function:Mailshot-broadcast
+Mailshot.BroadcastSchedulerRoleArn = arn:aws:iam::123456789012:role/...
+Mailshot.TagsFnName = Mailshot-tags
 ```
 
-Describe what you want in natural language:
+Copy `BroadcastSchedulerRoleArn` into `SCHEDULER_ROLE_ARN` in `.env` if you plan to schedule future broadcasts.
 
-```
-Create a 3-part welcome sequence triggered by customer.created - send a welcome
-email immediately, then a "getting started" email after 1 day, then a
-"tips and tricks" email after 3 days.
-```
+## 5. Emit your first event
 
-Then run `/deploy` to validate, render templates, synthesize CDK, and deploy to AWS.
-
-> **Tip:** After your first deploy, copy the `BroadcastSchedulerRoleArn` CloudFormation output into `SCHEDULER_ROLE_ARN` in `.env` (or Settings in Mailshot Studio) to enable scheduled broadcasts via EventBridge Scheduler.
-
-## 5. Send events from your app
-
-Use `@mailshot/sdk` in your backend to publish events to your Mailshot EventBridge bus:
+Install `@mailshot/sdk` in your application backend and instantiate `Mailshot` with the resource names from your stack outputs:
 
 ```typescript
-import { MailshotClient } from "@mailshot/sdk";
+import { Mailshot } from "@mailshot/sdk";
 
-const mailshot = new MailshotClient({
+const mailshot = new Mailshot({
   eventBusName: process.env.EVENT_BUS_NAME!,
-  region: process.env.REGION!,
+  tagsFnName: process.env.TAGS_FN_NAME!,
+  broadcastFnName: process.env.BROADCAST_FN_NAME!,
+  region: process.env.REGION,
 });
 
-await mailshot.track("customer.created", {
+await mailshot.emit("customer.created", {
   email: "ada@example.com",
   firstName: "Ada",
   plan: "pro",
 });
 ```
 
+`mailshot.emit()` resolves without error when EventBridge accepts the event. Open `/subscribers/ada%40example.com` in Mailshot Studio (or run `get_subscriber` in MCP) to verify that the subscriber profile, active Step Functions execution, and send log appear in DynamoDB.
+
 ## Project structure
 
-```
+```text
 my-project/
   bin/
     app.ts                    CDK app entry point
@@ -150,24 +144,20 @@ my-project/
       sequence.config.ts      Sequence definition
       src/
         emails/               React Email templates (.tsx) or plain .html
-        render.ts             Renders templates → build/<id>/templates/
+        render.ts             Renders templates into build/<id>/templates/
       package.json
       tsconfig.json
-  .env                        AWS & optional AI configuration
+  .env                        AWS and optional AI configuration
   .claude/
-    skills/                   Claude Code skills (managed by @mailshot/skills)
+    skills/                   Claude Code skills synced from @mailshot/skills
   package.json
   tsconfig.json
 ```
 
-## Keeping skills up to date
-
-If you use Claude Code, skills are shipped via [`@mailshot/skills`](/docs/skills#installation--updates). Your project's `package.json` includes a `postinstall` hook (`mailshot-sync-skills --silent`) that refreshes `.claude/skills/` automatically on `pnpm install`. Run `pnpm sync-skills` to refresh manually at any time.
-
 ## Next steps
 
-- Explore [Mailshot Studio](/docs/studio) — AI Email Design Studio, visual workflow editor, broadcasts, and subscriber profiles
-- Browse [Templates](/docs/templates) — all 56 `@mailshot/email-components` blocks, 6 starter presets, and LiquidJS variables
-- Read [Sequences](/docs/sequences) — `send`, `wait`, `choice`, `condition`, and `exitOn` step definitions
-- Review [Architecture](/docs/architecture) and [Deployment](/docs/deployment) — AWS resources, EventBridge Scheduler, and deploying Studio to Vercel
-- Connect the [MCP Server](/docs/mcp-server) — 25 tools backed by `@mailshot/sdk/admin`
+- If you use Claude Code, run `/setup-env`, `/create-sequence`, and `/deploy` using the bundled [Claude Code skills](/docs/skills).
+- Explore [Mailshot Studio](/docs/studio) to design emails with AI and monitor deliverability.
+- Read [Sequences](/docs/sequences) to add `wait`, `choice`, `condition`, A/B variants, and `exitOn` rules.
+- Read [Templates](/docs/templates) to use the 56 `@mailshot/email-components` blocks and LiquidJS variables.
+- Connect the [MCP server](/docs/mcp-server) to operate your stack from Claude Code.

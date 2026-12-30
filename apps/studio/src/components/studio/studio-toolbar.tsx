@@ -86,7 +86,6 @@ export function StudioToolbar({
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-2 bg-surface-page px-3 py-2 hairline-b">
-      {/* Left: Template Picker + Editable templateKey & subject */}
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -170,7 +169,6 @@ export function StudioToolbar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* Editable templateKey — calm recessed well */}
         <label className="flex h-7 min-w-[160px] flex-1 items-center gap-1.5 rounded-lg bg-surface-sunken/70 px-2.5 transition-colors hover:bg-surface-hover/70 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-accent sm:max-w-[230px]">
           <span className="shrink-0 text-xs font-medium text-content-tertiary select-none">
             Key
@@ -185,7 +183,6 @@ export function StudioToolbar({
           />
         </label>
 
-        {/* Editable subject — calm recessed well */}
         <label className="flex h-7 min-w-[200px] flex-[1.6] items-center gap-1.5 rounded-lg bg-surface-sunken/70 px-2.5 transition-colors hover:bg-surface-hover/70 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-accent">
           <span className="shrink-0 text-xs font-medium text-content-tertiary select-none">
             Subject
@@ -201,7 +198,6 @@ export function StudioToolbar({
         </label>
       </div>
 
-      {/* Right: Brand kit, Test send, Publish target options, single Primary CTA */}
       <div className="flex shrink-0 items-center gap-1.5">
         <Button variant="ghost" size="sm" iconSide="left" onClick={onOpenBrandKit}>
           <Palette className="size-3.5 shrink-0" aria-hidden="true" />

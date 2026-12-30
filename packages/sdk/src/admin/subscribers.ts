@@ -34,6 +34,11 @@ import type {
 } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
 import { type PageResult, clampLimit, decodeCursor, encodeCursor } from "./pagination.js";
+import { syncSubscriberTagsDirect } from "./tags.js";
+
+function isAwsError(err: unknown, name: string): boolean {
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === name;
+}
 
 function matchesSubscriberStatus(
   profile: SubscriberProfile,
@@ -429,12 +434,15 @@ export class SubscribersService {
     };
     const expressionNames: Record<string, string> = {};
 
+    let attrIdx = 0;
     for (const [key, value] of Object.entries(subscriber.attributes ?? {})) {
       if (SYSTEM_KEYS.has(key) || value === undefined) continue;
-      const safe = key.replace(/[^a-zA-Z0-9_]/g, "_");
-      expressionParts.push(`#attr_${safe} = :attr_${safe}`);
-      expressionNames[`#attr_${safe}`] = key;
-      expressionValues[`:attr_${safe}`] = value;
+      const nameKey = `#attr_${attrIdx}`;
+      const valKey = `:attr_${attrIdx}`;
+      attrIdx++;
+      expressionParts.push(`${nameKey} = ${valKey}`);
+      expressionNames[nameKey] = key;
+      expressionValues[valKey] = value;
     }
 
     await this.dynamo.send(
@@ -442,32 +450,15 @@ export class SubscribersService {
         TableName: this.config.tableName,
         Key: marshall({ PK: pk, SK: PROFILE_SK }),
         UpdateExpression: `SET ${expressionParts.join(", ")}, createdAt = if_not_exists(createdAt, :createdAt), unsubscribed = if_not_exists(unsubscribed, :defaultFalse), suppressed = if_not_exists(suppressed, :defaultFalse)`,
-        ExpressionAttributeValues: marshall(expressionValues),
+        ExpressionAttributeValues: marshall(expressionValues, { removeUndefinedValues: true }),
         ...(Object.keys(expressionNames).length > 0
           ? { ExpressionAttributeNames: expressionNames }
           : {}),
       }),
     );
 
-    if (subscriber.tags && subscriber.tags.length > 0) {
-      const cleanTags = [...new Set(subscriber.tags.map((t) => t.trim()).filter(Boolean))];
-      for (const tag of cleanTags) {
-        await this.dynamo.send(
-          new PutItemCommand({
-            TableName: this.config.tableName,
-            Item: marshall({ PK: tagPK(tag), SK: pk, email, taggedAt: now }),
-          }),
-        );
-      }
-      await this.dynamo.send(
-        new UpdateItemCommand({
-          TableName: this.config.tableName,
-          Key: marshall({ PK: pk, SK: PROFILE_SK }),
-          UpdateExpression: "SET #tags = :tags, updatedAt = :now",
-          ExpressionAttributeNames: { "#tags": "tags" },
-          ExpressionAttributeValues: marshall({ ":tags": cleanTags, ":now": now }),
-        }),
-      );
+    if (subscriber.tags !== undefined) {
+      await syncSubscriberTagsDirect(this.dynamo, this.config.tableName, email, subscriber.tags);
     }
 
     return { upserted: true };
@@ -503,20 +494,17 @@ export class SubscribersService {
     const values: Record<string, unknown> = { ":now": new Date().toISOString() };
     const names: Record<string, string> = {};
 
+    let attrIdx = 0;
     for (const [key, value] of Object.entries(attributes)) {
-      if (
-        key === "PK" ||
-        key === "SK" ||
-        key === "email" ||
-        key === "unsubscribed" ||
-        key === "suppressed"
-      ) {
+      if ((SYSTEM_KEYS.has(key) && key !== "firstName") || value === undefined) {
         continue;
       }
-      const safe = key.replace(/[^a-zA-Z0-9_]/g, "_");
-      parts.push(`#attr_${safe} = :attr_${safe}`);
-      names[`#attr_${safe}`] = key;
-      values[`:attr_${safe}`] = value;
+      const nameKey = `#attr_${attrIdx}`;
+      const valKey = `:attr_${attrIdx}`;
+      attrIdx++;
+      parts.push(`${nameKey} = ${valKey}`);
+      names[nameKey] = key;
+      values[valKey] = value;
     }
 
     if (parts.length === 0) {
@@ -529,7 +517,7 @@ export class SubscribersService {
         Key: marshall({ PK: subscriberPK(normalizedEmail), SK: PROFILE_SK }),
         UpdateExpression: `SET ${parts.join(", ")}, updatedAt = :now`,
         ExpressionAttributeNames: names,
-        ExpressionAttributeValues: marshall(values),
+        ExpressionAttributeValues: marshall(values, { removeUndefinedValues: true }),
         ConditionExpression: "attribute_exists(PK)",
       }),
     );
@@ -597,8 +585,10 @@ export class SubscribersService {
                 cause: "Subscriber deleted",
               }),
             );
-          } catch {
-            // Execution may already be stopped
+          } catch (err) {
+            if (!isAwsError(err, "ExecutionDoesNotExist")) {
+              throw err;
+            }
           }
         }
         if (typeof item.sequenceId === "string") {
@@ -651,17 +641,27 @@ export class SubscribersService {
     const pk = subscriberPK(normalizedEmail);
     const now = new Date().toISOString();
 
-    await this.dynamo.send(
-      new UpdateItemCommand({
-        TableName: this.config.tableName,
-        Key: marshall({ PK: pk, SK: PROFILE_SK }),
-        UpdateExpression: "SET unsubscribed = :val, updatedAt = :now",
-        ExpressionAttributeValues: marshall({
-          ":val": true,
-          ":now": now,
+    let profileExists = true;
+    try {
+      await this.dynamo.send(
+        new UpdateItemCommand({
+          TableName: this.config.tableName,
+          Key: marshall({ PK: pk, SK: PROFILE_SK }),
+          UpdateExpression: "SET unsubscribed = :val, updatedAt = :now",
+          ExpressionAttributeValues: marshall({
+            ":val": true,
+            ":now": now,
+          }),
+          ConditionExpression: "attribute_exists(PK)",
         }),
-      }),
-    );
+      );
+    } catch (err) {
+      if (isAwsError(err, "ConditionalCheckFailedException")) {
+        profileExists = false;
+      } else {
+        throw err;
+      }
+    }
 
     const executions: ActiveExecution[] = [];
     let lastExecKey: Record<string, AttributeValue> | undefined;
@@ -696,8 +696,10 @@ export class SubscribersService {
             cause: "Subscriber unsubscribed",
           }),
         );
-      } catch {
-        // Execution may already be stopped
+      } catch (err) {
+        if (!isAwsError(err, "ExecutionDoesNotExist")) {
+          throw err;
+        }
       }
       await this.dynamo.send(
         new TransactWriteItemsCommand({
@@ -720,7 +722,7 @@ export class SubscribersService {
       stopped++;
     }
 
-    if (this.config.eventsTableName) {
+    if (this.config.eventsTableName && (profileExists || stopped > 0)) {
       const suffix = randomUUID().slice(0, 8);
       const ttl = Math.floor(Date.now() / 1000) + 90 * 24 * 60 * 60;
       await this.dynamo.send(

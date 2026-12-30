@@ -2,25 +2,15 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Liquid } from "liquidjs";
 import { TEMPLATE_CACHE_TTL_MS, htmlToPlainText } from "@mailshot/shared";
 import { createLogger, extractErrorFields } from "./logger.js";
+import { isMissingObjectError } from "./s3-errors.js";
 
 const logger = createLogger("template-renderer");
 const s3 = new S3Client({});
 const liquid = new Liquid();
 
-// Module-level caches survive across warm invocations
+// Module-level caches survive across warm invocations.
 const templateCache = new Map<string, { html: string; fetchedAt: number }>();
 const textTemplateCache = new Map<string, { text: string | null; fetchedAt: number }>();
-
-function isMissingObjectError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
-  return (
-    e.name === "NoSuchKey" ||
-    e.name === "NotFound" ||
-    e.Code === "NoSuchKey" ||
-    e.$metadata?.httpStatusCode === 404
-  );
-}
 
 async function fetchTemplate(bucket: string, templateKey: string): Promise<string> {
   const cached = templateCache.get(templateKey);
@@ -118,16 +108,4 @@ export async function renderTemplateBundle(
     usedTextTemplate: textTemplate !== null,
   });
   return { html, text };
-}
-
-export async function renderTemplate(
-  bucket: string,
-  templateKey: string,
-  context: RenderContext,
-): Promise<string> {
-  logger.debug("Rendering template", { templateKey, email: context.email });
-  const html = await fetchTemplate(bucket, templateKey);
-  const rendered = await liquid.parseAndRender(html, context);
-  logger.debug("Template rendered", { templateKey, outputLength: rendered.length });
-  return rendered;
 }

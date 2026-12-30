@@ -1,21 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { toFriendlyError } from "@/lib/errors";
+import { decodeRouteParam, errorJson } from "@/lib/api-helpers";
 import { tryGetAdmin } from "@/lib/studio-context";
 
 export const dynamic = "force-dynamic";
-
-function errorResponse(err: unknown, context: string, status = 500) {
-  const friendly = toFriendlyError(err, context);
-  return NextResponse.json(
-    {
-      title: friendly.title,
-      error: friendly.message,
-      ...(friendly.action ? { action: friendly.action } : {}),
-    },
-    { status },
-  );
-}
 
 const stopExecutionSchema = z.object({
   email: z.string().email("A valid subscriber email is required."),
@@ -23,27 +11,28 @@ const stopExecutionSchema = z.object({
 });
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
-  const { id } = await context.params;
+  const { id: rawId } = await context.params;
+  const id = decodeRouteParam(rawId);
+  if (!id) {
+    return errorJson("Invalid workflow identifier.", "stop the workflow execution", 400);
+  }
+
   const { admin, error } = tryGetAdmin();
 
   if (!admin) {
-    return errorResponse(
-      error ?? "AWS stack is not configured.",
-      "stop the workflow execution",
-      400,
-    );
+    return errorJson(error ?? "AWS stack is not configured.", "stop the workflow execution", 400);
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return errorResponse("Invalid request payload.", "stop the workflow execution", 400);
+    return errorJson("Invalid request payload.", "stop the workflow execution", 400);
   }
 
   const parsed = stopExecutionSchema.safeParse(body);
   if (!parsed.success) {
-    return errorResponse(
+    return errorJson(
       parsed.error.issues[0]?.message ?? "Invalid stop execution request.",
       "stop the workflow execution",
       400,
@@ -58,6 +47,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
-    return errorResponse(err, "stop the workflow execution", 500);
+    return errorJson(err, "stop the workflow execution", 500);
   }
 }

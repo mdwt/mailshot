@@ -188,18 +188,41 @@ describe("engagement-handler", () => {
     expect(mockSend).toHaveBeenCalledOnce();
   });
 
-  it("skips unknown event types", async () => {
-    const event = snsEvent({
-      eventType: "UnknownType",
-      mail: {
-        messageId: "msg-6",
-        destination: ["user@example.com"],
-        headers: baseHeaders,
-      },
-    });
+  it("skips unknown event types and prototype keys", async () => {
+    for (const eventType of ["UnknownType", "toString", "constructor", "__proto__"]) {
+      const event = snsEvent({
+        eventType,
+        mail: {
+          messageId: "msg-6",
+          destination: ["user@example.com"],
+          headers: baseHeaders,
+        },
+      });
 
-    await handler(event);
+      await handler(event);
+    }
 
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockIncrementSequenceCounter).not.toHaveBeenCalled();
+  });
+
+  it("skips malformed JSON and incomplete SNS payloads without throwing", async () => {
+    const badEvent = {
+      Records: [
+        { Sns: { Message: "{not-valid-json" } },
+        { Sns: { Message: JSON.stringify({ eventType: "Delivery", mail: {} }) } },
+        {
+          Sns: {
+            Message: JSON.stringify({
+              eventType: "Click",
+              mail: { messageId: "m", destination: ["a@b.com"] },
+            }),
+          },
+        },
+      ],
+    } as SNSEvent;
+
+    await expect(handler(badEvent)).resolves.toBeUndefined();
     expect(mockSend).not.toHaveBeenCalled();
   });
 

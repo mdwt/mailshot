@@ -9,12 +9,12 @@ const PIPELINE_NODES = [
     icon: Server,
   },
   {
-    name: "EventBridge & Scheduler",
+    name: "EventBridge and Scheduler",
     role: "Routes triggers and scheduled broadcasts.",
     icon: Radio,
   },
   {
-    name: "Step Functions & SQS",
+    name: "Step Functions and SQS",
     role: "Runs waits, branches, and batch queues.",
     icon: GitBranch,
   },
@@ -29,7 +29,7 @@ const PIPELINE_NODES = [
     icon: Mail,
   },
   {
-    name: "DynamoDB & S3",
+    name: "DynamoDB and S3",
     role: "Stores subscribers, history, and HTML templates.",
     icon: Database,
   },
@@ -38,7 +38,7 @@ const PIPELINE_NODES = [
 const COMPARISON_ROWS = [
   {
     feature: "Interface",
-    mailshot: "Visual AI Studio, typed SDK, and 23 MCP tools",
+    mailshot: "Visual AI Studio, typed SDK, and 25 MCP tools",
     hosted: "Hosted dashboard with manual click-through builders",
   },
   {
@@ -53,13 +53,13 @@ const COMPARISON_ROWS = [
   },
   {
     feature: "Cost at 10,000 subscribers",
-    mailshot: "~$12/mo AWS usage, no per-contact fees",
-    hosted: "$110–$140/mo recurring SaaS tiers",
+    mailshot: "About $12 per month in AWS usage, no per-contact fees",
+    hosted: "$110 to $140 per month on recurring SaaS tiers",
     numeric: true,
   },
   {
-    feature: "License & ownership",
-    mailshot: "MIT — your repo, your AWS account",
+    feature: "License and ownership",
+    mailshot: "MIT license. Your repository, your AWS account.",
     hosted: "Closed source with export limits and lock-in",
   },
 ] as const;

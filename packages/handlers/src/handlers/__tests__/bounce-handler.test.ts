@@ -242,4 +242,21 @@ describe("bounce-handler", () => {
 
     expect(mockWriteSuppression).toHaveBeenCalledTimes(2);
   });
+
+  it("skips malformed JSON and incomplete bounce/complaint payloads without throwing", async () => {
+    const event = {
+      Records: [
+        { Sns: { MessageId: "sns-bad", Message: "{not-json" } },
+        {
+          Sns: {
+            MessageId: "sns-incomplete",
+            Message: JSON.stringify({ eventType: "Bounce", bounce: { bounceType: "Permanent" } }),
+          },
+        },
+      ],
+    } as SNSEvent;
+
+    await expect(handler(event)).resolves.toBeUndefined();
+    expect(mockWriteSuppression).not.toHaveBeenCalled();
+  });
 });

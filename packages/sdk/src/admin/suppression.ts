@@ -13,6 +13,10 @@ import type { SuppressionRecord } from "@mailshot/shared";
 import type { MailshotAdminConfig } from "./config.js";
 import { type PageResult, clampLimit, decodeCursor, encodeCursor } from "./pagination.js";
 
+function isAwsError(err: unknown, name: string): boolean {
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === name;
+}
+
 function matchesSuppression(record: SuppressionRecord, query: string, reason: string): boolean {
   if (reason && reason !== "all" && (record.reason ?? "").toLowerCase() !== reason) {
     return false;
@@ -150,17 +154,24 @@ export class SuppressionService {
       }),
     );
 
-    await this.dynamo.send(
-      new UpdateItemCommand({
-        TableName: this.config.tableName,
-        Key: marshall({ PK: pk, SK: PROFILE_SK }),
-        UpdateExpression: "SET suppressed = :val, updatedAt = :now",
-        ExpressionAttributeValues: marshall({
-          ":val": false,
-          ":now": new Date().toISOString(),
+    try {
+      await this.dynamo.send(
+        new UpdateItemCommand({
+          TableName: this.config.tableName,
+          Key: marshall({ PK: pk, SK: PROFILE_SK }),
+          UpdateExpression: "SET suppressed = :val, updatedAt = :now",
+          ExpressionAttributeValues: marshall({
+            ":val": false,
+            ":now": new Date().toISOString(),
+          }),
+          ConditionExpression: "attribute_exists(PK)",
         }),
-      }),
-    );
+      );
+    } catch (err) {
+      if (!isAwsError(err, "ConditionalCheckFailedException")) {
+        throw err;
+      }
+    }
 
     let sesCleared = false;
     try {
@@ -168,8 +179,10 @@ export class SuppressionService {
         new DeleteSuppressedDestinationCommand({ EmailAddress: normalizedEmail }),
       );
       sesCleared = true;
-    } catch {
-      // Address may not be in SES suppression list or IAM may lack ses:DeleteSuppressedDestination
+    } catch (err) {
+      if (!isAwsError(err, "NotFoundException")) {
+        throw err;
+      }
     }
 
     return { removed: true, sesCleared };

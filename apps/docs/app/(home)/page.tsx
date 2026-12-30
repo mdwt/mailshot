@@ -26,11 +26,11 @@ export default function HomePage() {
 
             <p className="mx-auto mt-5 max-w-[52ch] text-base/7 text-pretty text-zinc-600 sm:text-lg/8">
               Design emails with AI, build sequences, and send broadcasts from your coding agent or
-              Mailshot Studio — near-free to run with no contact limits.
+              Mailshot Studio. Pay only AWS usage with no contact limits.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <InstallCommand command="npx create-mailshot" variant="primary" />
+              <InstallCommand command="npx create-mailshot my-app" variant="primary" />
 
               <Link
                 href="/docs"

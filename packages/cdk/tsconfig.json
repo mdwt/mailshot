@@ -6,5 +6,6 @@
     "rootDirs": ["bin", "lib"],
     "types": ["node"]
   },
-  "include": ["bin", "lib"]
+  "include": ["bin", "lib"],
+  "exclude": ["lib/**/__tests__"]
 }

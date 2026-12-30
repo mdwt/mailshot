@@ -22,11 +22,9 @@ export class MailshotStack extends cdk.Stack {
 
     const { config, definitions } = props;
 
-    // ── Tags (applied to all resources in the stack) ─────────────────────
     cdk.Tags.of(this).add("application", "mailshot");
     cdk.Tags.of(this).add("stack", config.stackName);
 
-    // ── Storage (DynamoDB + S3) ──────────────────────────────────────────
     const storage = new StorageConstruct(this, "Storage", {
       tableName: config.tableName,
       eventsTableName: config.eventsTableName,
@@ -35,21 +33,18 @@ export class MailshotStack extends cdk.Stack {
       templateBuildDir: props.templateBuildDir ?? path.resolve(process.cwd(), "build"),
     });
 
-    // ── SES configuration ────────────────────────────────────────────────
-    // Collect unique reply-to emails from sequences with captureReplies enabled
     const replyToEmails = [
       ...new Set(
-        definitions
-          .filter((d) => d.sender.captureReplies && d.sender.replyToEmail)
-          .map((d) => d.sender.replyToEmail!),
+        definitions.flatMap((d) =>
+          d.sender.captureReplies && d.sender.replyToEmail ? [d.sender.replyToEmail] : [],
+        ),
       ),
     ];
 
-    // Collect forwardRepliesTo (validate all sequences agree on a single value)
     const forwardRepliesSet = new Set(
-      definitions
-        .filter((d) => d.sender.captureReplies && d.sender.forwardRepliesTo)
-        .map((d) => d.sender.forwardRepliesTo!),
+      definitions.flatMap((d) =>
+        d.sender.captureReplies && d.sender.forwardRepliesTo ? [d.sender.forwardRepliesTo] : [],
+      ),
     );
     if (forwardRepliesSet.size > 1) {
       throw new Error(
@@ -64,7 +59,6 @@ export class MailshotStack extends cdk.Stack {
       replyToEmails: replyToEmails.length > 0 ? replyToEmails : undefined,
     });
 
-    // ── Lambdas ──────────────────────────────────────────────────────────
     const lambdas = new LambdasConstruct(this, "Lambdas", {
       table: storage.table,
       eventsTable: storage.eventsTable,
@@ -82,12 +76,10 @@ export class MailshotStack extends cdk.Stack {
       handlersPath: props.handlersPath,
     });
 
-    // Subscribe engagement handler to engagement events
     sesConfig.engagementTopic.addSubscription(
       new cdk.aws_sns_subscriptions.LambdaSubscription(lambdas.engagementHandlerFn),
     );
 
-    // ── State machines ───────────────────────────────────────────────────
     const stateMachines = new StateMachinesConstruct(this, "StateMachines", {
       stackName: config.stackName,
       sendEmailFn: lambdas.sendEmailFn,
@@ -95,37 +87,8 @@ export class MailshotStack extends cdk.Stack {
       sequences: definitions,
     });
 
-    // Grant permissions to stop executions.
-    // states:StopExecution targets execution ARNs which contain random IDs -
-    // scoping to arn:aws:states:*:*:execution:* is functionally equivalent to *,
-    // so we keep * for clarity.
-    lambdas.sendEmailFn.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ["states:StopExecution"],
-        resources: ["*"],
-      }),
-    );
-    lambdas.unsubscribeFn.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ["states:StopExecution"],
-        resources: ["*"],
-      }),
-    );
-    lambdas.bounceHandlerFn.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ["states:StopExecution"],
-        resources: ["*"],
-      }),
-    );
-    lambdas.sequenceExitFn.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ["states:StopExecution"],
-        resources: ["*"],
-      }),
-    );
-
-    // Grant read on state machines - construct ARNs manually to avoid circular
-    // dependency between StateMachine → Lambda → StateMachine via EventBridge
+    // Construct ARNs manually to avoid a circular dependency between
+    // StateMachine -> Lambda -> StateMachine via EventBridge.
     const smArns = definitions.map((d) => {
       const name = sequenceStateMachineName(config.stackName, d.id);
       return this.formatArn({
@@ -136,20 +99,31 @@ export class MailshotStack extends cdk.Stack {
       });
     });
     const smExecArns = smArns.map((arn) => arn.replace(":stateMachine:", ":execution:") + ":*");
-    lambdas.sendEmailFn.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ["states:DescribeStateMachine", "states:ListExecutions"],
-        resources: smArns,
-      }),
-    );
-    lambdas.sendEmailFn.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ["states:DescribeExecution", "states:GetExecutionHistory"],
-        resources: smExecArns,
-      }),
-    );
 
-    // ── EventBridge ──────────────────────────────────────────────────────
+    if (smExecArns.length > 0) {
+      const stopPolicy = new cdk.aws_iam.PolicyStatement({
+        actions: ["states:StopExecution"],
+        resources: smExecArns,
+      });
+      lambdas.sendEmailFn.addToRolePolicy(stopPolicy);
+      lambdas.unsubscribeFn.addToRolePolicy(stopPolicy);
+      lambdas.bounceHandlerFn.addToRolePolicy(stopPolicy);
+      lambdas.sequenceExitFn.addToRolePolicy(stopPolicy);
+
+      lambdas.sendEmailFn.addToRolePolicy(
+        new cdk.aws_iam.PolicyStatement({
+          actions: ["states:DescribeStateMachine", "states:ListExecutions"],
+          resources: smArns,
+        }),
+      );
+      lambdas.sendEmailFn.addToRolePolicy(
+        new cdk.aws_iam.PolicyStatement({
+          actions: ["states:DescribeExecution", "states:GetExecutionHistory"],
+          resources: smExecArns,
+        }),
+      );
+    }
+
     new EventBusConstruct(this, "EventBus", {
       eventBusName: config.eventBusName,
       definitions,
@@ -159,7 +133,6 @@ export class MailshotStack extends cdk.Stack {
       subscribeFn: lambdas.subscribeFn,
     });
 
-    // ── Outputs ──────────────────────────────────────────────────────────
     new cdk.CfnOutput(this, "TableName", {
       value: storage.table.tableName,
     });

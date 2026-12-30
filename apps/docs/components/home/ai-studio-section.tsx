@@ -3,7 +3,7 @@ import Image from "next/image";
 const AI_PROVIDERS = [
   {
     name: "Anthropic Direct",
-    detail: "Claude Sonnet & Haiku",
+    detail: "Claude Sonnet and Haiku",
   },
   {
     name: "AWS Bedrock",
@@ -11,11 +11,11 @@ const AI_PROVIDERS = [
   },
   {
     name: "OpenAI",
-    detail: "GPT-4.1 & GPT-5",
+    detail: "GPT-4.1 and GPT-5",
   },
   {
     name: "Google Gemini",
-    detail: "Gemini 2.5 Pro & Flash",
+    detail: "Gemini 2.5 Pro and Flash",
   },
   {
     name: "OpenAI-Compatible",
@@ -34,7 +34,7 @@ export function AiStudioSection() {
             </h2>
             <p className="mt-4 max-w-[48ch] text-base/7 text-pretty text-zinc-600">
               Mailshot pairs <span className="font-medium text-zinc-900">assistant-ui</span> with{" "}
-              <span className="font-medium text-zinc-900">@json-render/react-email</span> —{" "}
+              <span className="font-medium text-zinc-900">@json-render/react-email</span>. You get{" "}
               <span className="tabular-nums">56</span> validated React Email blocks,{" "}
               <span className="tabular-nums">6</span> starter presets, automatic plain-text
               fallback, and preserved LiquidJS{" "}

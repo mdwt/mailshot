@@ -1,16 +1,7 @@
-import type { EmailBrandTheme } from "@mailshot/shared";
+import { DEFAULT_BRAND_THEME, type EmailBrandTheme } from "@mailshot/shared";
 
 export const DEFAULT_EMAIL_THEME: EmailBrandTheme = {
-  companyName: "Mailshot",
-  accentColor: "#18181b",
-  accentTextColor: "#ffffff",
-  backgroundColor: "#f5f5f4",
-  surfaceColor: "#ffffff",
-  textColor: "#18181b",
-  mutedTextColor: "#52525b",
-  borderColor: "#e4e4e7",
-  fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-  borderRadius: 8,
+  ...DEFAULT_BRAND_THEME,
   physicalAddress: "123 Market St, San Francisco, CA 94105",
   footerLinks: [
     { label: "Website", href: "https://mailshot.dev" },

@@ -3,29 +3,25 @@ title: Deployment
 description: Configure AWS, build and deploy your Mailshot CDK stack, enable EventBridge Scheduler, and deploy Mailshot Studio to Vercel in cloud mode.
 ---
 
+This guide covers configuring AWS credentials, deploying your Mailshot CDK stack, enabling scheduled broadcasts and inbound reply tracking, and hosting Mailshot Studio in cloud mode.
+
 ## Prerequisites
 
-- Node.js 22+
+- Node.js 22 or newer
 - pnpm
-- AWS CLI configured with a profile that has permissions for CDK, CloudFormation, IAM, Lambda, SQS, DynamoDB, S3, SES, EventBridge, EventBridge Scheduler, Step Functions, and SNS
-- AWS CDK CLI (`npm install -g aws-cdk`) — bootstrapped once per account/region (`cdk bootstrap`)
-- A verified SES domain or email identity in the target region
+- AWS CLI configured with permissions for CDK, CloudFormation, IAM, Lambda, SQS, DynamoDB, S3, SES, EventBridge, EventBridge Scheduler, Step Functions, and SNS
+- AWS CDK CLI (`npm install -g aws-cdk`) bootstrapped once per account and region (`cdk bootstrap`)
+- A verified SES domain or email identity in your target region
 
-## Environment setup
+## Configure the environment
 
-### Option 1: Interactive setup via Claude Code
-
-```
-/setup-env
-```
-
-This discovers your AWS profile and verified SES identities, generates an HMAC unsubscribe secret, writes `.env`, and registers the MCP server.
-
-### Option 2: Manual setup
+Copy `.env.example` to `.env`:
 
 ```bash
 cp .env.example .env
 ```
+
+Fill in the required values (or run `/setup-env` in Claude Code to discover your AWS profile and verified SES identities interactively):
 
 ```bash
 AWS_PROFILE=default
@@ -39,103 +35,92 @@ EVENT_BUS_NAME=mailshot-bus
 SES_CONFIG_SET_NAME=mailshot-config
 SNS_TOPIC_NAME=mailshot-ses-notifications
 UNSUBSCRIBE_SECRET=<generate with: openssl rand -hex 32>
+
+# Optional retention and broadcast settings
 # DATA_TTL_DAYS=365
-
-# Optional: Broadcast throttling & EventBridge Scheduler (for scheduled broadcasts)
 # BROADCAST_MAX_CONCURRENCY=10
-# SCHEDULER_ROLE_ARN=                      # Copy from BroadcastSchedulerRoleArn stack output after deploy
+# SCHEDULER_ROLE_ARN=                      # Copy from BroadcastSchedulerRoleArn output after deploy
 
-# Optional: Mailshot Studio AI Email Designer (Ports & Adapters)
+# Optional Mailshot Studio AI Email Designer settings
 # AI_PROVIDER=anthropic                    # anthropic | bedrock | openai | google | openai-compatible
-# AI_MODEL=                                # Override default model for the selected provider
+# AI_MODEL=                                # Override the provider's default model
 # ANTHROPIC_API_KEY=                       # Required when AI_PROVIDER=anthropic
-# AWS_BEDROCK_REGION=                      # Optional override when AI_PROVIDER=bedrock (defaults to REGION)
+# AWS_BEDROCK_REGION=                      # Optional region override when AI_PROVIDER=bedrock
 # OPENAI_API_KEY=                          # Required when AI_PROVIDER=openai
 # GOOGLE_GENERATIVE_AI_API_KEY=            # Required when AI_PROVIDER=google
 # AI_BASE_URL=                             # Required when AI_PROVIDER=openai-compatible
 ```
 
-### Enabling inbound reply tracking
+Two optional tuning variables control data retention and broadcast throughput:
 
-When a sequence sets `sender.captureReplies: true` and `sender.replyToEmail`, CDK automatically creates an SES receipt rule set, reply SNS topic, and `ReplyHandlerFn`. Add an MX record to your reply-to domain:
+- `DATA_TTL_DAYS` sets a positive integer TTL (in days) on send log items in the main table and engagement events in the events table. Leave it unset to keep records permanently.
+- `BROADCAST_MAX_CONCURRENCY` caps concurrent `SendEmailFn` Lambda invocations reading from `BroadcastSendQueue` (default `10`) so large broadcasts stay within your SES send-rate quota.
 
-```
-MX 10 inbound-smtp.<region>.amazonaws.com
-```
+## Deploy the AWS stack
 
-See [Events — Inbound reply tracking](/docs/events#inbound-reply-tracking) for details.
-
-## Deploying the AWS stack
-
-You have three equivalent ways to validate, build, and deploy:
-
-### Option 1: Mailshot Studio local deploy pipeline
-
-Run `pnpm studio` and open `/deploy`. Studio walks you through four steps with captured stdout/stderr logs:
-
-1. **Validate** — checks sequence definitions, template keys, and TypeScript types.
-2. **Build** — runs `pnpm build` to render templates to `build/<sequenceId>/templates/`.
-3. **Diff** — runs `cdk diff` so you can inspect AWS resource changes first.
-4. **Deploy** — runs `cdk deploy` and displays the CloudFormation stack outputs.
-
-### Option 2: CLI workflow
+Run the build, synthesis, and deploy commands from your project root:
 
 ```bash
-pnpm build       # Renders all sequence templates
-pnpm synth       # Validates and synthesizes CloudFormation
-pnpm cdk:deploy  # Deploys the stack to AWS
+pnpm build
+pnpm synth
+pnpm cdk:deploy
 ```
 
-If you are building from inside the Mailshot framework monorepo rather than a scaffolded project, build `@mailshot/shared` first or run `pnpm -r build`.
+- `pnpm build` compiles workspace packages and renders every sequence's templates into `build/<sequenceId>/templates/`.
+- `pnpm synth` loads `.env` via `dotenv-cli`, validates your stack, and writes CloudFormation templates.
+- `pnpm cdk:deploy` loads `.env` and applies the stack to AWS. Avoid `pnpm deploy` (a built-in pnpm command) and avoid raw `npx cdk deploy` without `dotenv`.
 
-### Option 3: Claude Code `/deploy` skill
+You can run the same pipeline from Mailshot Studio at `/deploy` (in local mode) or through the [Claude Code `/deploy` skill](/docs/skills#deploy).
 
-Run `/deploy` inside `claude` to validate sequences, render templates, generate Mermaid flow diagrams, synthesize CDK, preview artifacts, and deploy after confirmation.
+For the full list of DynamoDB tables, GSIs (`TemplateIndex` and `SequenceIndex`), Lambda functions, queues, and EventBridge rules that CDK creates, see [Architecture](/docs/architecture#aws-services).
 
-## Enabling scheduled broadcasts
+### Stack outputs
 
-After your first deploy, CDK outputs `BroadcastSchedulerRoleArn` — the IAM role that AWS EventBridge Scheduler assumes when triggering `BroadcastFn`.
+After deployment completes, CDK prints these CloudFormation outputs:
 
-Copy that output into your `.env` file (or save it under **Settings** in Mailshot Studio):
+| Output                      | Purpose                                                                |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `TableName`                 | Main DynamoDB table name                                               |
+| `TemplateBucket`            | S3 bucket storing rendered HTML and text templates                     |
+| `UnsubscribeUrl`            | Public Lambda Function URL for HMAC-signed one-click unsubscribe       |
+| `EventBusName`              | Custom EventBridge bus name for `@mailshot/sdk`                        |
+| `BroadcastFnName`           | Function name of `BroadcastFn`                                         |
+| `BroadcastFnArn`            | ARN of `BroadcastFn` (EventBridge Scheduler target)                    |
+| `BroadcastSchedulerRoleArn` | IAM role ARN copied into `SCHEDULER_ROLE_ARN` for scheduled broadcasts |
+| `TagsFnName`                | Function name of `TagsFn`                                              |
+
+## Enable scheduled broadcasts
+
+To schedule future broadcasts via EventBridge Scheduler:
+
+1. Copy the `BroadcastSchedulerRoleArn` value from your stack outputs.
+2. Add it to `.env` (or save it under **Settings** in Mailshot Studio):
 
 ```bash
 SCHEDULER_ROLE_ARN=arn:aws:iam::123456789012:role/...
 ```
 
-Once set, both Mailshot Studio (`/broadcasts`) and `@mailshot/mcp` (`schedule_broadcast` / `cancel_scheduled_broadcast`) can schedule and cancel one-time future broadcasts.
+Both Mailshot Studio (`/broadcasts`) and `@mailshot/mcp` (`schedule_broadcast` and `cancel_scheduled_broadcast`) can now create and cancel one-time schedules targeting `BroadcastFn`.
 
-To protect your SES send-rate quota during large broadcasts, tune `BROADCAST_MAX_CONCURRENCY` (defaults to `10` concurrent `SendEmailFn` invocations consuming from `BroadcastSendQueue`) and redeploy.
+## Enable inbound reply tracking
 
-## What CDK deploys
+When any sequence sets `sender.captureReplies: true` and `sender.replyToEmail` in `sequence.config.ts`, CDK creates an SES receipt rule set, a reply SNS topic, and `ReplyHandlerFn`.
 
-A single deploy creates and manages five CDK constructs in order:
+Add an MX record to your `sender.replyToEmail` domain pointing to SES:
 
-1. **`StorageConstruct`** — DynamoDB main table + events table (with `TemplateIndex` GSI), S3 template bucket, and `BucketDeployment` per sequence.
-2. **`SesConfigConstruct`** — SES configuration set, SNS bounce/complaint and engagement topics, plus conditional SES receipt rule set and reply topic when `captureReplies` is enabled.
-3. **`LambdasConstruct`** — 9 core Lambda functions (`SendEmailFn`, `CheckConditionFn`, `UnsubscribeFn` with Function URL, `BounceHandlerFn`, `EngagementHandlerFn`, `SequenceExitFn`, `SubscribeFn`, `BroadcastFn`, `TagsFn`), conditional `ReplyHandlerFn`, `BroadcastSendQueue` + 14-day `BroadcastSendDLQ` with `BROADCAST_MAX_CONCURRENCY`, and `BroadcastSchedulerRole` for EventBridge Scheduler.
-4. **`StateMachinesConstruct`** — One Step Functions state machine per auto-discovered sequence under `sequences/*/`.
-5. **`EventBusConstruct`** — Custom EventBridge bus and routing rules for sequence triggers, `exitOn` rules, fire-and-forget sends, and `subscriber.subscribed` events.
+```text
+MX 10 inbound-smtp.<region>.amazonaws.com
+```
 
-### Stack outputs
+See [Events and engagement: Inbound reply tracking](/docs/events#inbound-reply-tracking) for forwarding and `exitOn` configuration.
 
-| Output                      | Purpose                                                             |
-| --------------------------- | ------------------------------------------------------------------- |
-| `TableName`                 | Main DynamoDB table name                                            |
-| `TemplateBucket`            | S3 bucket storing rendered HTML/text templates                      |
-| `UnsubscribeUrl`            | Public Lambda Function URL for HMAC-signed one-click unsubscribe    |
-| `EventBusName`              | Custom EventBridge bus name for `@mailshot/sdk`                     |
-| `BroadcastFnName`           | Name of `BroadcastFn`                                               |
-| `BroadcastFnArn`            | ARN of `BroadcastFn` (EventBridge Scheduler target)                 |
-| `BroadcastSchedulerRoleArn` | IAM role ARN passed to `SCHEDULER_ROLE_ARN` for scheduled broadcasts |
-| `TagsFnName`                | Name of `TagsFn`                                                    |
+## Deploy Mailshot Studio to Vercel
 
-## Deploying Mailshot Studio to Vercel
+To host Mailshot Studio for your team instead of running `pnpm studio` locally, deploy `apps/studio` to Vercel (or any Next.js 16 host) in cloud mode.
 
-To host Mailshot Studio for your team instead of running `pnpm studio` locally, deploy `apps/studio` to Vercel (or any Next.js 16 host) in cloud mode:
-
-1. **Import the repository in Vercel** and set the **Root Directory** to `apps/studio` (if deploying from the Mailshot monorepo) or wrap `@mailshot/studio` in your deployment workspace.
-2. **Set `STUDIO_MODE=cloud`**. This switches Studio into cloud control-plane mode — hiding local filesystem template writes and the local `/deploy` CDK runner while keeping the AI Email Design Studio, S3 template publishing, visual sequence viewer, scheduled broadcasts, subscriber profiles, and analytics live.
-3. **Configure required environment variables** in Vercel:
+1. Import the repository in Vercel and set **Root Directory** to `apps/studio` (if deploying from the Mailshot monorepo), or wrap `@mailshot/studio` in your deployment workspace.
+2. Set `STUDIO_MODE=cloud`. Cloud mode hides local filesystem template writes and the local `/deploy` CDK runner. The AI email designer, S3 template publishing, visual sequence viewer, scheduled broadcasts, subscriber profiles, and analytics remain active.
+3. Add these environment variables in your Vercel project settings:
 
 ```bash
 # Mode
@@ -155,11 +140,10 @@ SCHEDULER_ROLE_ARN=arn:aws:iam::123456789012:role/...
 AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 
-# AI Email Design Studio provider (pick one)
+# AI Email Designer provider (pick one)
 AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=...
-# Optional: AI_MODEL, OPENAI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, AI_BASE_URL, AWS_BEDROCK_REGION
 ```
 
-4. **Restrict access**: Mailshot Studio connects directly to your production AWS stack and has no built-in login screen. Protect your Vercel deployment with **Vercel Authentication / Deployment Protection**, Cloudflare Access, or your organization's SSO proxy before sharing the URL.
-5. **Scope IAM permissions**: Grant the Studio IAM principal access only to your Mailshot resources — DynamoDB (`TABLE_NAME`, `EVENTS_TABLE_NAME`), S3 (`TEMPLATE_BUCKET_NAME`), Step Functions state machines (`<STACK_NAME>-*`), `BroadcastFn` & `TagsFn` (`lambda:InvokeFunction`), EventBridge Scheduler (`scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, `iam:PassRole` on `BroadcastSchedulerRoleArn`), SES (`ses:SendEmail` for test sends and SES account/identity read calls), and `bedrock:InvokeModel*` if using `AI_PROVIDER=bedrock`.
+4. Protect the deployment before sharing the URL. Mailshot Studio has no built-in login screen and connects directly to your production AWS stack, so put it behind Vercel Authentication, Cloudflare Access, or your organization's SSO proxy.
+5. Scope the IAM principal to your Mailshot resources only. Grant access to `TABLE_NAME` and `EVENTS_TABLE_NAME` in DynamoDB, `TEMPLATE_BUCKET_NAME` in S3, and `<STACK_NAME>-*` state machines in Step Functions. Also allow `lambda:InvokeFunction` on `BroadcastFn` and `TagsFn`, EventBridge Scheduler actions (`scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, and `iam:PassRole` on `BroadcastSchedulerRoleArn`), SES (`ses:SendEmail` and identity reads), and `bedrock:InvokeModel*` when using `AI_PROVIDER=bedrock`. See [Security](/docs/security) for IAM details.

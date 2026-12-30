@@ -9,7 +9,7 @@ interface InstallCommandProps {
 }
 
 export function InstallCommand({
-  command = "npx create-mailshot",
+  command = "npx create-mailshot my-app",
   variant = "primary",
 }: InstallCommandProps) {
   const [copied, setCopied] = useState(false);

@@ -316,7 +316,6 @@ export function StudioShell({ status, children }: StudioShellProps) {
         onShortcutsOpenChange={setShortcutsOpen}
       />
 
-      {/* Desktop persistent left sidebar */}
       <aside
         aria-label="Studio navigation"
         className="hidden lg:flex w-56 shrink-0 flex-col bg-surface-sunken hairline-r"
@@ -331,7 +330,6 @@ export function StudioShell({ status, children }: StudioShellProps) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile header bar below lg: */}
         <header className="sticky top-0 z-30 flex h-13 items-center justify-between gap-3 bg-surface-page px-4 hairline-b lg:hidden">
           <BrandMark />
 
@@ -398,7 +396,6 @@ export function StudioShell({ status, children }: StudioShellProps) {
           </div>
         </header>
 
-        {/* Main workspace canvas */}
         <main
           id="studio-main"
           tabIndex={-1}

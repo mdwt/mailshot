@@ -7,10 +7,7 @@ export interface AiModelOption {
   notes?: string;
 }
 
-export interface AiValidationResult {
-  valid: boolean;
-  missing: string[];
-}
+export type AiValidationResult = { valid: true; missing: [] } | { valid: false; missing: string[] };
 
 /**
  * Port interface for any LLM provider adapter.

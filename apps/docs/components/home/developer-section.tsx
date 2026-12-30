@@ -31,7 +31,7 @@ const PACKAGES = [
   {
     name: "@mailshot/sdk",
     description:
-      "Lightweight backend client for emitting events, tagging contacts, and broadcasts.",
+      "Lightweight backend client for emitting events, tagging subscribers, and sending broadcasts.",
   },
   {
     name: "@mailshot/cdk",
@@ -44,7 +44,7 @@ const PACKAGES = [
   {
     name: "@mailshot/mcp",
     description:
-      "23 typed MCP tools for managing sequences, templates, and subscribers in Claude Code.",
+      "25 typed MCP tools for managing sequences, templates, and subscribers in Claude Code.",
   },
   {
     name: "create-mailshot",
@@ -65,13 +65,19 @@ const CODE_TABS: readonly CodeTab[] = [
         <span className="text-blue-700">export default</span>
         {" {\n  id: "}
         <span className="text-emerald-700">{'"welcome"'}</span>
-        {",\n  trigger: {\n    detailType: "}
+        {",\n  sender: {\n    fromEmail: "}
+        <span className="text-emerald-700">{'"hello@acme.dev"'}</span>
+        {",\n    fromName: "}
+        <span className="text-emerald-700">{'"Acme"'}</span>
+        {",\n  },\n  trigger: {\n    detailType: "}
         <span className="text-emerald-700">{'"customer.created"'}</span>
         {",\n    subscriberMapping: {\n      email: "}
         <span className="text-emerald-700">{'"$.detail.email"'}</span>
         {",\n      firstName: "}
         <span className="text-emerald-700">{'"$.detail.firstName"'}</span>
-        {",\n    },\n  },\n  steps: [\n    {\n      type: "}
+        {",\n    },\n  },\n  timeoutMinutes: "}
+        <span className="text-blue-700">43200</span>
+        {",\n  steps: [\n    {\n      type: "}
         <span className="text-emerald-700">{'"send"'}</span>
         {",\n      templateKey: "}
         <span className="text-emerald-700">{'"welcome/hello"'}</span>
@@ -85,19 +91,23 @@ const CODE_TABS: readonly CodeTab[] = [
         <span className="text-emerald-700">{'"choice"'}</span>
         {",\n      field: "}
         <span className="text-emerald-700">{'"$.subscriber.attributes.plan"'}</span>
-        {",\n      branches: [\n        { value: "}
+        {",\n      branches: [\n        {\n          value: "}
         <span className="text-emerald-700">{'"pro"'}</span>
-        {", steps: [{ type: "}
+        {",\n          steps: [{\n            type: "}
         <span className="text-emerald-700">{'"send"'}</span>
         {", templateKey: "}
         <span className="text-emerald-700">{'"welcome/pro-tips"'}</span>
-        {" }] },\n        { value: "}
+        {", subject: "}
+        <span className="text-emerald-700">{'"Pro tips for {{ firstName }}"'}</span>
+        {",\n          }],\n        },\n        {\n          value: "}
         <span className="text-emerald-700">{'"free"'}</span>
-        {", steps: [{ type: "}
+        {",\n          steps: [{\n            type: "}
         <span className="text-emerald-700">{'"send"'}</span>
         {", templateKey: "}
         <span className="text-emerald-700">{'"welcome/quickstart"'}</span>
-        {" }] },\n      ],\n    },\n  ],\n} "}
+        {", subject: "}
+        <span className="text-emerald-700">{'"Quickstart guide"'}</span>
+        {",\n          }],\n        },\n      ],\n    },\n  ],\n} "}
         <span className="text-blue-700">satisfies</span>
         {" SequenceDefinition;"}
       </>
@@ -158,10 +168,10 @@ const CODE_TABS: readonly CodeTab[] = [
         </span>
         {"claude mcp add mailshot -- npx @mailshot/mcp\n\n"}
         <span className="text-zinc-500">
-          {"# 23 typed tools exposed directly to your coding agent\n"}
+          {"# 25 typed tools exposed directly to your coding agent\n"}
         </span>
         <span className="text-blue-700">list_sequences</span>
-        {"          Inspect deployed Step Functions + active runs\n"}
+        {"          Inspect deployed Step Functions and active runs\n"}
         <span className="text-blue-700">preview_template</span>
         {"        Render Liquid HTML against a live subscriber\n"}
         <span className="text-blue-700">get_template_events</span>
@@ -171,7 +181,7 @@ const CODE_TABS: readonly CodeTab[] = [
         <span className="text-blue-700">get_delivery_stats</span>
         {"      Check SES bounce and complaint health\n"}
         <span className="text-blue-700">list_suppressed</span>
-        {"         Audit bounced and unsubscribed addresses"}
+        {"         Audit bounce and complaint suppressions"}
       </>
     ),
   },
@@ -186,11 +196,11 @@ export function DeveloperSection() {
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <div>
           <h2 className="max-w-[30ch] text-3xl font-semibold tracking-tight text-balance text-zinc-900 sm:text-4xl">
-            Typed code when you want it. Studio when you don&apos;t.
+            Edit sequences in TypeScript or Mailshot Studio.
           </h2>
           <p className="mt-4 max-w-[56ch] text-base/7 text-pretty text-zinc-600">
             Every workflow, template, and AWS construct is plain TypeScript in your repository. Use
-            Studio visually, author configs in git, or operate through MCP.
+            Mailshot Studio visually, edit configs in Git, or operate through MCP.
           </p>
         </div>
 

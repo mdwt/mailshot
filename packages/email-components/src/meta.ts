@@ -104,7 +104,6 @@ function defineMeta(
 }
 
 export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
-  // ── 1. Headers (5) ───────────────────────────────────────────────────────
   defineMeta(
     "BrandHeader",
     "headers",
@@ -153,7 +152,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 2. Heroes & Backgrounds (6) ──────────────────────────────────────────
   defineMeta(
     "HeroSection",
     "heroes",
@@ -235,7 +233,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 3. Editorial & Text Layouts (6) ──────────────────────────────────────
   defineMeta(
     "EditorialParagraph",
     "editorial",
@@ -313,7 +310,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 4. Media, Galleries & Bento (6) ──────────────────────────────────────
   defineMeta(
     "VideoEmbed",
     "media",
@@ -434,7 +430,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 5. Content & Newsletters (6) ─────────────────────────────────────────
   defineMeta(
     "ArticleCard",
     "newsletter",
@@ -550,7 +545,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 6. Conversion & Transactional (9) ────────────────────────────────────
   defineMeta(
     "CtaBanner",
     "conversion",
@@ -686,7 +680,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 7. Footers & Compliance (5) ──────────────────────────────────────────
   defineMeta(
     "ComplianceFooter",
     "footers",
@@ -750,7 +743,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     },
   ),
 
-  // ── 8. Layout & Surfaces (3) ─────────────────────────────────────────────
   defineMeta(
     "SectionWrapper",
     "layout",
@@ -778,7 +770,6 @@ export const EMAIL_COMPONENT_CATALOG_META: CatalogComponentMeta[] = [
     { size: "md" },
   ),
 
-  // ── 9. Standard React Email Primitives (10) ──────────────────────────────
   defineMeta(
     "Container",
     "standard",

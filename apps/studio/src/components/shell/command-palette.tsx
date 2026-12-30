@@ -76,7 +76,6 @@ export function CommandPalette({
   const [searchingSubs, setSearchingSubs] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
-  // Reset state whenever palette opens
   React.useEffect(() => {
     if (open) {
       setQuery("");
@@ -87,7 +86,6 @@ export function CommandPalette({
     }
   }, [open]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K, /, ?, and G + letter navigation chords)
   React.useEffect(() => {
     let chordPrefix: string | null = null;
     let chordTimer: number | null = null;
@@ -163,7 +161,6 @@ export function CommandPalette({
     };
   }, [open, shortcutsOpen, onOpenChange, onShortcutsOpenChange, router]);
 
-  // Debounced server-side subscriber lookup when user types 2+ chars in Cmd+K
   React.useEffect(() => {
     const trimmed = query.trim();
     if (!open || trimmed.length < 2) {
@@ -399,7 +396,6 @@ export function CommandPalette({
     }
   };
 
-  // Group items preserving order
   const grouped = React.useMemo(() => {
     const map = new Map<PaletteItem["group"], Array<{ item: PaletteItem; index: number }>>();
     items.forEach((item, index) => {
@@ -555,7 +551,6 @@ export function CommandPalette({
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
 
-      {/* Keyboard shortcuts reference dialog */}
       <DialogPrimitive.Root open={shortcutsOpen} onOpenChange={onShortcutsOpenChange}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="studio-overlay-motion fixed inset-0 z-50 bg-surface-scrim" />

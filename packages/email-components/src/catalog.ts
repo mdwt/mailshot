@@ -94,7 +94,6 @@ const complianceFooterProps = z.object({
 });
 
 export const mailshotCustomDefinitions = {
-  // ── 1. Headers ───────────────────────────────────────────────────────────
   BrandHeader: {
     props: brandHeaderProps,
     description:
@@ -136,7 +135,6 @@ export const mailshotCustomDefinitions = {
     description: "Alias of AnnouncementBar for compact top release or alert ribbons.",
   },
 
-  // ── 2. Heroes & Backgrounds ──────────────────────────────────────────────
   HeroSection: {
     props: heroSectionProps,
     description:
@@ -205,7 +203,6 @@ export const mailshotCustomDefinitions = {
     description: "Typography-focused minimal hero with a top accent rule and zero visual clutter.",
   },
 
-  // ── 3. Editorial & Text Layouts ──────────────────────────────────────────
   EditorialParagraph: {
     props: z.object({
       variant: z.enum(["lead", "body", "note"]).optional(),
@@ -270,7 +267,6 @@ export const mailshotCustomDefinitions = {
     description: "Alias of SignatureBlock for personal founder sign-offs.",
   },
 
-  // ── 4. Media, Galleries & Bento ──────────────────────────────────────────
   VideoEmbed: {
     props: z.object({
       thumbnailUrl: z.string(),
@@ -370,7 +366,6 @@ export const mailshotCustomDefinitions = {
       "Product or release spotlight card with image, optional badge/price, copy, and CTA.",
   },
 
-  // ── 5. Content & Newsletters ─────────────────────────────────────────────
   ArticleCard: {
     props: z.object({
       thumbnailUrl: z.string().optional(),
@@ -453,7 +448,6 @@ export const mailshotCustomDefinitions = {
       "Product release update block with version badge, date, New/Improved/Fixed tag, summary, optional screenshot, and link.",
   },
 
-  // ── 6. Conversion & Transactional ────────────────────────────────────────
   CtaBanner: {
     props: z.object({
       eyebrow: z.string().optional(),
@@ -588,7 +582,6 @@ export const mailshotCustomDefinitions = {
       "Webinar or event invitation card with date block, time, host/location, and RSVP button.",
   },
 
-  // ── 7. Footers & Compliance ──────────────────────────────────────────────
   ComplianceFooter: {
     props: complianceFooterProps,
     description:
@@ -655,7 +648,6 @@ export const mailshotCustomDefinitions = {
       "Newsletter footer with View in browser, Forward to a friend, Manage preferences, address, and {{ unsubscribeUrl }}.",
   },
 
-  // ── 8. Layout & Surfaces ─────────────────────────────────────────────────
   SectionWrapper: {
     props: z.object({
       surface: z.enum(["page", "surface", "sunken", "dark", "accent"]).optional(),

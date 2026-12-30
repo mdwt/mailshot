@@ -66,6 +66,178 @@ type SESEventNotification =
   | SESBounceNotification
   | SESComplaintNotification;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function parseHeaders(value: unknown): SESMailHeader[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const headers: SESMailHeader[] = [];
+  for (const item of value) {
+    if (isRecord(item) && typeof item.name === "string" && typeof item.value === "string") {
+      headers.push({ name: item.name, value: item.value });
+    }
+  }
+  return headers;
+}
+
+function parseTags(value: unknown): Record<string, string[]> | undefined {
+  if (!isRecord(value)) return undefined;
+  const tags: Record<string, string[]> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (isStringArray(entry)) {
+      tags[key] = entry;
+    }
+  }
+  return tags;
+}
+
+function parseRecipients(value: unknown): Array<{ emailAddress: string }> | null {
+  if (!Array.isArray(value)) return null;
+  const recipients: Array<{ emailAddress: string }> = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.emailAddress !== "string") return null;
+    recipients.push({ emailAddress: item.emailAddress });
+  }
+  return recipients;
+}
+
+function parseMail(value: unknown): SESMail | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.messageId !== "string" || !isStringArray(value.destination)) return null;
+  return {
+    messageId: value.messageId,
+    destination: value.destination,
+    headers: parseHeaders(value.headers),
+    tags: parseTags(value.tags),
+  };
+}
+
+function parseEngagementNotification(raw: string): {
+  notification: SESEventNotification | null;
+  rawEventType?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { notification: null };
+  }
+  if (!isRecord(parsed) || typeof parsed.eventType !== "string") {
+    return { notification: null };
+  }
+  const rawEventType = parsed.eventType;
+  if (!EVENT_TYPE_MAP.has(rawEventType)) {
+    return { notification: null, rawEventType };
+  }
+  const mail = parseMail(parsed.mail);
+  if (!mail) {
+    return { notification: null, rawEventType };
+  }
+
+  switch (rawEventType) {
+    case "Delivery": {
+      if (!isRecord(parsed.delivery) || typeof parsed.delivery.timestamp !== "string") {
+        return { notification: null, rawEventType };
+      }
+      return {
+        notification: {
+          eventType: "Delivery",
+          mail,
+          delivery: { timestamp: parsed.delivery.timestamp },
+        },
+        rawEventType,
+      };
+    }
+    case "Open": {
+      if (!isRecord(parsed.open) || typeof parsed.open.timestamp !== "string") {
+        return { notification: null, rawEventType };
+      }
+      return {
+        notification: {
+          eventType: "Open",
+          mail,
+          open: {
+            timestamp: parsed.open.timestamp,
+            userAgent:
+              typeof parsed.open.userAgent === "string" ? parsed.open.userAgent : undefined,
+          },
+        },
+        rawEventType,
+      };
+    }
+    case "Click": {
+      if (
+        !isRecord(parsed.click) ||
+        typeof parsed.click.timestamp !== "string" ||
+        typeof parsed.click.link !== "string"
+      ) {
+        return { notification: null, rawEventType };
+      }
+      return {
+        notification: {
+          eventType: "Click",
+          mail,
+          click: {
+            timestamp: parsed.click.timestamp,
+            link: parsed.click.link,
+            userAgent:
+              typeof parsed.click.userAgent === "string" ? parsed.click.userAgent : undefined,
+          },
+        },
+        rawEventType,
+      };
+    }
+    case "Bounce": {
+      if (
+        !isRecord(parsed.bounce) ||
+        typeof parsed.bounce.bounceType !== "string" ||
+        typeof parsed.bounce.timestamp !== "string"
+      ) {
+        return { notification: null, rawEventType };
+      }
+      const bouncedRecipients = parseRecipients(parsed.bounce.bouncedRecipients);
+      if (!bouncedRecipients) return { notification: null, rawEventType };
+      return {
+        notification: {
+          eventType: "Bounce",
+          mail,
+          bounce: {
+            bounceType: parsed.bounce.bounceType,
+            bouncedRecipients,
+            timestamp: parsed.bounce.timestamp,
+          },
+        },
+        rawEventType,
+      };
+    }
+    case "Complaint": {
+      if (!isRecord(parsed.complaint) || typeof parsed.complaint.timestamp !== "string") {
+        return { notification: null, rawEventType };
+      }
+      const complainedRecipients = parseRecipients(parsed.complaint.complainedRecipients);
+      if (!complainedRecipients) return { notification: null, rawEventType };
+      return {
+        notification: {
+          eventType: "Complaint",
+          mail,
+          complaint: {
+            complainedRecipients,
+            timestamp: parsed.complaint.timestamp,
+          },
+        },
+        rawEventType,
+      };
+    }
+    default:
+      return { notification: null, rawEventType };
+  }
+}
+
 function getHeader(headers: SESMailHeader[], name: string): string {
   return headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 }
@@ -92,16 +264,20 @@ function extractTimestamp(notification: SESEventNotification): string {
       return notification.bounce.timestamp;
     case "Complaint":
       return notification.complaint.timestamp;
+    default: {
+      const _exhaustive: never = notification;
+      throw new Error(`Unhandled engagement event: ${JSON.stringify(_exhaustive)}`);
+    }
   }
 }
 
-const EVENT_TYPE_MAP: Record<string, EmailEventType> = {
-  Delivery: "delivery",
-  Open: "open",
-  Click: "click",
-  Bounce: "bounce",
-  Complaint: "complaint",
-};
+const EVENT_TYPE_MAP: ReadonlyMap<string, EmailEventType> = new Map<string, EmailEventType>([
+  ["Delivery", "delivery"],
+  ["Open", "open"],
+  ["Click", "click"],
+  ["Bounce", "bounce"],
+  ["Complaint", "complaint"],
+]);
 
 export const handler = async (event: SNSEvent, context?: Context): Promise<void> => {
   return withHandlerLogger("engagement-handler", context, async ({ elapsedMs }) => {
@@ -111,10 +287,16 @@ export const handler = async (event: SNSEvent, context?: Context): Promise<void>
     let recordedCount = 0;
 
     for (const record of event.Records) {
-      const notification = JSON.parse(record.Sns.Message) as SESEventNotification;
-      const eventType = EVENT_TYPE_MAP[notification.eventType];
+      const { notification, rawEventType } = parseEngagementNotification(record.Sns.Message);
+      if (!notification) {
+        logger.debug("Skipping unrecognized or malformed engagement payload", {
+          eventType: rawEventType ?? "unknown",
+        });
+        continue;
+      }
+
+      const eventType = EVENT_TYPE_MAP.get(notification.eventType);
       if (!eventType) {
-        logger.debug("Skipping unknown event type", { eventType: notification.eventType });
         continue;
       }
 

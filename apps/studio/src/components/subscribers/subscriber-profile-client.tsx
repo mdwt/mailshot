@@ -182,8 +182,10 @@ function getEventMeta(type: EmailEventType): { label: string; tone: BadgeTone } 
       return { label: "Bounced", tone: "danger" };
     case "complaint":
       return { label: "Complained", tone: "danger" };
-    default:
-      return { label: type, tone: "neutral" };
+    default: {
+      const _exhaustive: never = type;
+      return _exhaustive;
+    }
   }
 }
 
@@ -215,7 +217,6 @@ export interface SubscriberProfileClientProps {
 export function SubscriberProfileClient({ email }: SubscriberProfileClientProps) {
   const router = useRouter();
 
-  // Profile state
   const [loading, setLoading] = React.useState(true);
   const [notFound, setNotFound] = React.useState(false);
   const [loadError, setLoadError] = React.useState<FriendlyError | null>(null);
@@ -224,17 +225,14 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
   const [suppression, setSuppression] = React.useState<SuppressionRecord | null>(null);
   const [allTags, setAllTags] = React.useState<TagSummary[]>([]);
 
-  // Editable profile details state
   const [draftFirstName, setDraftFirstName] = React.useState("");
   const [draftAttrs, setDraftAttrs] = React.useState<AttributeDraftRow[]>([]);
   const [savingProfile, setSavingProfile] = React.useState(false);
 
-  // Tags state
   const [newTagInput, setNewTagInput] = React.useState("");
   const [addingTag, setAddingTag] = React.useState(false);
   const [removingTag, setRemovingTag] = React.useState<string | null>(null);
 
-  // Header & status mutations
   const [togglingSub, setTogglingSub] = React.useState(false);
   const [removeSuppOpen, setRemoveSuppOpen] = React.useState(false);
   const [removingSupp, setRemovingSupp] = React.useState(false);
@@ -242,10 +240,8 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
   const [deleteConfirmEmail, setDeleteConfirmEmail] = React.useState("");
   const [deletingSub, setDeletingSub] = React.useState(false);
 
-  // History tabs state
   const [historyTab, setHistoryTab] = React.useState<"sent" | "events">("sent");
 
-  // Emails sent pagination state
   const [sentItems, setSentItems] = React.useState<SendLog[]>([]);
   const [sentPageSize, setSentPageSize] = React.useState<number>(20);
   const [sentCursorStack, setSentCursorStack] = React.useState<Array<string | undefined>>([
@@ -257,7 +253,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
   const [sentFetching, setSentFetching] = React.useState(false);
   const [sentError, setSentError] = React.useState<FriendlyError | null>(null);
 
-  // Activity & engagement pagination state
   const [eventFilter, setEventFilter] = React.useState<EventFilter>("all");
   const [eventItems, setEventItems] = React.useState<EmailEvent[]>([]);
   const [eventPageSize, setEventPageSize] = React.useState<number>(20);
@@ -308,13 +303,11 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
     void loadProfile();
   }, [loadProfile]);
 
-  // Reset sent pagination when pageSize changes
   React.useEffect(() => {
     setSentCursorStack([undefined]);
     setSentPageIndex(0);
   }, [sentPageSize]);
 
-  // Reset event pagination when filter or pageSize changes
   React.useEffect(() => {
     setEventCursorStack([undefined]);
     setEventPageIndex(0);
@@ -793,7 +786,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
     [],
   );
 
-  // Loading skeleton
   if (loading) {
     return (
       <div className="flex flex-col gap-6">
@@ -826,7 +818,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
     );
   }
 
-  // Not found or fatal load error
   if (notFound || loadError || !profile) {
     return (
       <div className="flex flex-col gap-5">
@@ -869,7 +860,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Header */}
       <header className="flex flex-col gap-3 pb-4 hairline-b">
         <div>
           <Link
@@ -930,7 +920,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
         </div>
       </header>
 
-      {/* Suppressed callout */}
       {isSuppressed && (
         <div
           role="status"
@@ -960,11 +949,8 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
         </div>
       )}
 
-      {/* Main two-column layout */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-        {/* Left column: Profile details, Tags, Active workflows */}
         <div className="flex flex-col gap-7 lg:col-span-5">
-          {/* Profile details in recessed soft well */}
           <form
             onSubmit={(e) => void handleSaveProfile(e)}
             className="flex flex-col gap-4 rounded-xl bg-surface-sunken/70 p-5"
@@ -1065,7 +1051,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
             </div>
           </form>
 
-          {/* Tags hairline section */}
           <section className="flex flex-col gap-3.5 pt-6 hairline-t">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-content-primary">Tags</h2>
@@ -1152,7 +1137,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
             )}
           </section>
 
-          {/* Active workflows hairline section */}
           <section className="flex flex-col gap-3 pt-6 hairline-t">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-content-primary">Active workflows</h2>
@@ -1193,7 +1177,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
           </section>
         </div>
 
-        {/* Right column: Paginated History */}
         <section className="flex flex-col gap-4 lg:col-span-7">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-content-primary">History</h2>
@@ -1243,7 +1226,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
               </TabsPrimitive.Trigger>
             </TabsPrimitive.List>
 
-            {/* Emails sent tab */}
             <TabsPrimitive.Content value="sent" className="flex flex-col gap-3 focus:outline-none">
               {sentError && (
                 <div
@@ -1313,7 +1295,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
               />
             </TabsPrimitive.Content>
 
-            {/* Activity & engagement tab */}
             <TabsPrimitive.Content
               value="events"
               className="flex flex-col gap-3 focus:outline-none"
@@ -1429,7 +1410,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
         </section>
       </div>
 
-      {/* Remove Suppression Confirmation Dialog */}
       <Dialog
         open={removeSuppOpen}
         onOpenChange={(open) => {
@@ -1465,7 +1445,6 @@ export function SubscriberProfileClient({ email }: SubscriberProfileClientProps)
         </DialogContent>
       </Dialog>
 
-      {/* Delete Subscriber Confirmation Dialog */}
       <Dialog
         open={deleteDialogOpen}
         onOpenChange={(open) => {

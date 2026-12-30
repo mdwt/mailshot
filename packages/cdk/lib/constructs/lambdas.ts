@@ -80,7 +80,6 @@ export class LambdasConstruct extends Construct {
       ...(props.dataTtlDays !== undefined ? { DATA_TTL_DAYS: String(props.dataTtlDays) } : {}),
     };
 
-    // ── SendEmailFn ────────────────────────────────────────────────────
     this.sendEmailFn = new nodejs.NodejsFunction(this, "SendEmailFn", {
       entry: path.join(handlersPath, "handlers/send-email.ts"),
       handler: "handler",
@@ -107,7 +106,6 @@ export class LambdasConstruct extends Construct {
       }),
     );
 
-    // ── CheckConditionFn ───────────────────────────────────────────────
     this.checkConditionFn = new nodejs.NodejsFunction(this, "CheckConditionFn", {
       entry: path.join(handlersPath, "handlers/check-condition.ts"),
       handler: "handler",
@@ -120,7 +118,6 @@ export class LambdasConstruct extends Construct {
 
     props.table.grantReadData(this.checkConditionFn);
 
-    // ── UnsubscribeFn ──────────────────────────────────────────────────
     this.unsubscribeFn = new nodejs.NodejsFunction(this, "UnsubscribeFn", {
       entry: path.join(handlersPath, "handlers/unsubscribe.ts"),
       handler: "handler",
@@ -143,10 +140,8 @@ export class LambdasConstruct extends Construct {
     });
     this.unsubscribeFnUrl = fnUrl.url;
 
-    // Only SendEmailFn needs the unsubscribe URL (to generate links in emails)
     this.sendEmailFn.addEnvironment("UNSUBSCRIBE_BASE_URL", fnUrl.url);
 
-    // ── BounceHandlerFn ────────────────────────────────────────────────
     this.bounceHandlerFn = new nodejs.NodejsFunction(this, "BounceHandlerFn", {
       entry: path.join(handlersPath, "handlers/bounce-handler.ts"),
       handler: "handler",
@@ -166,10 +161,8 @@ export class LambdasConstruct extends Construct {
       }),
     );
 
-    // Subscribe to SES notifications
     props.snsTopic.addSubscription(new snsSubscriptions.LambdaSubscription(this.bounceHandlerFn));
 
-    // ── EngagementHandlerFn ────────────────────────────────────────────
     this.engagementHandlerFn = new nodejs.NodejsFunction(this, "EngagementHandlerFn", {
       entry: path.join(handlersPath, "handlers/engagement-handler.ts"),
       handler: "handler",
@@ -181,10 +174,9 @@ export class LambdasConstruct extends Construct {
     });
 
     props.eventsTable.grantWriteData(this.engagementHandlerFn);
-    // Engagement handler also writes denormalised counters (STATS#<sequenceId>) to the main table
+    // Engagement handler also writes denormalised STATS#<sequenceId> counters to the main table.
     props.table.grantWriteData(this.engagementHandlerFn);
 
-    // ── SequenceExitFn ─────────────────────────────────────────────
     this.sequenceExitFn = new nodejs.NodejsFunction(this, "SequenceExitFn", {
       entry: path.join(handlersPath, "handlers/sequence-exit.ts"),
       handler: "handler",
@@ -197,7 +189,6 @@ export class LambdasConstruct extends Construct {
 
     props.table.grantReadWriteData(this.sequenceExitFn);
 
-    // ── SubscribeFn ───────────────────────────────────────────────────
     this.subscribeFn = new nodejs.NodejsFunction(this, "SubscribeFn", {
       entry: path.join(handlersPath, "handlers/subscribe.ts"),
       handler: "handler",
@@ -210,7 +201,6 @@ export class LambdasConstruct extends Construct {
 
     props.table.grantReadWriteData(this.subscribeFn);
 
-    // ── TagsFn (invoked directly by the app via Lambda.invoke) ────────
     this.tagsFn = new nodejs.NodejsFunction(this, "TagsFn", {
       functionName: props.tagsFnName,
       entry: path.join(handlersPath, "handlers/tags.ts"),
@@ -224,20 +214,18 @@ export class LambdasConstruct extends Construct {
 
     props.table.grantReadWriteData(this.tagsFn);
 
-    // ── Broadcast SQS queue + DLQ ─────────────────────────────────────
     const broadcastDlq = new sqs.Queue(this, "BroadcastSendDLQ", {
       retentionPeriod: cdk.Duration.days(14),
     });
 
     this.broadcastQueue = new sqs.Queue(this, "BroadcastSendQueue", {
-      visibilityTimeout: cdk.Duration.seconds(60), // > SendEmailFn timeout
+      visibilityTimeout: cdk.Duration.seconds(60), // Must exceed SendEmailFn timeout (30s)
       deadLetterQueue: {
         queue: broadcastDlq,
         maxReceiveCount: 3,
       },
     });
 
-    // SendEmailFn consumes from broadcast queue
     this.sendEmailFn.addEventSource(
       new lambdaEventSources.SqsEventSource(this.broadcastQueue, {
         batchSize: 1,
@@ -246,7 +234,6 @@ export class LambdasConstruct extends Construct {
       }),
     );
 
-    // ── BroadcastFn ───────────────────────────────────────────────────
     this.broadcastFn = new nodejs.NodejsFunction(this, "BroadcastFn", {
       functionName: props.broadcastFnName,
       entry: path.join(handlersPath, "handlers/broadcast.ts"),
@@ -267,13 +254,11 @@ export class LambdasConstruct extends Construct {
     props.table.grantReadWriteData(this.broadcastFn);
     this.broadcastQueue.grantSendMessages(this.broadcastFn);
 
-    // Role assumed by EventBridge Scheduler for scheduled broadcasts
     this.broadcastSchedulerRole = new iam.Role(this, "BroadcastSchedulerRole", {
       assumedBy: new iam.ServicePrincipal("scheduler.amazonaws.com"),
     });
     this.broadcastFn.grantInvoke(this.broadcastSchedulerRole);
 
-    // ── ReplyHandlerFn (opt-in, requires replyTopic) ─────────────────
     if (props.replyTopic) {
       this.replyHandlerFn = new nodejs.NodejsFunction(this, "ReplyHandlerFn", {
         entry: path.join(handlersPath, "handlers/reply-handler.ts"),
@@ -285,7 +270,7 @@ export class LambdasConstruct extends Construct {
         bundling: commonBundling,
       });
 
-      props.table.grantReadData(this.replyHandlerFn);
+      props.table.grantReadWriteData(this.replyHandlerFn);
       props.eventsTable.grantWriteData(this.replyHandlerFn);
 
       if (props.eventBusName) {

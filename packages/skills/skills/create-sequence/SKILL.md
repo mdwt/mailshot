@@ -2,9 +2,9 @@
 description: Create a new email sequence with templates and config. Use when the user wants to create, add, build, or set up a new email sequence, drip campaign, onboarding flow, A/B test, or any series of automated emails. Trigger phrases: "create a sequence", "add a sequence", "new sequence", "build an email flow", "set up emails", "I want to create a sequence", "make a drip campaign", "A/B test", "split test", "test variants".
 ---
 
-# Create Sequence
+# Create sequence
 
-Create a complete email sequence from a natural language description - generates a sequence config, React Email templates, and render script. Zero framework code changes needed. The CDK auto-discovers sequences from `sequences/*/sequence.config.ts`.
+Create a complete email sequence from a natural language description. This skill generates a sequence config, React Email templates, and a render script. CDK discovers sequences automatically from `sequences/*/sequence.config.ts`.
 
 ## Usage
 
@@ -12,51 +12,42 @@ Create a complete email sequence from a natural language description - generates
 /create-sequence <description of your email sequence>
 ```
 
-Example: `/create-sequence A trial expiring sequence triggered by trial.expiring - send a "trial ending soon" email immediately, then a "last chance" email after 2 days, then a "trial expired" email after 3 more days`
+Example: `/create-sequence A trial expiring sequence triggered by trial.expiring that sends a "trial ending soon" email immediately, a "last chance" email after 2 days, and a "trial expired" email after 3 more days`
 
 ## Instructions
 
-You are generating all the code needed to deploy a new email sequence. Follow this workflow exactly.
+Follow this workflow in order.
 
 ### Step 1: Parse the input
 
-Extract from the user's description:
+Extract these details from the user's description:
 
-- **sequenceId** - unique kebab-case ID (e.g., `trial-expiring`, `onboarding`)
-- **triggerEvent** - EventBridge detail-type (e.g., `trial.expiring`, `customer.created`)
-- **subscriberMapping** - how to extract subscriber fields from the event (defaults to `$.detail.email`, `$.detail.firstName`, `$.detail` for attributes)
-- **timeoutMinutes** - how long the Step Function execution can run before timing out
-- **emails** - ordered list, each with:
-  - `templateName` - kebab-case slug (e.g., `trial-ending-soon`)
-  - `subject` - email subject line
-  - `previewText` - preview/preheader text
-  - `body` - paragraphs and content for the email body
-  - `delayBefore` - delay before this email (`0` for immediate, or e.g. `2 days`, `1 week`)
-- **variants** (optional) - A/B testing. If the user mentions "A/B test", "split test", "variants", "test different subjects/content", extract:
-  - Which emails have variants (some or all)
-  - How many variants per email (typically 2, but can be more)
-  - What differs between variants (subject, body content, or both)
-  - Variant naming convention: use `-a`, `-b`, `-c` suffixes on templateKey (e.g., `welcome-a`, `welcome-b`)
-- **branching** (optional) - any choice/condition logic (e.g., "different welcome email per platform", "skip if already sent")
-- **events** (optional) - one-off fire-and-forget emails triggered by events during the sequence (e.g., "send congrats on first sale")
-- **sender** - the sending configuration for this sequence:
-  - `fromEmail` - the email address to send from (must be verified in SES)
-  - `fromName` - the display name shown in the "From" field
-  - `replyToEmail` (optional) - the Reply-To address. Can be a normal email or an SES-managed inbox
-  - `captureReplies` (optional) - set to `true` if `replyToEmail` is an SES-managed inbox where inbound replies should be captured via SES receipt rules → SNS → Lambda (e.g., for cold outreach). Leave unset for normal email reply-to addresses
-  - `forwardRepliesTo` (optional) - when set alongside `captureReplies`, forwards captured replies to this email address so the user can read and respond to them
-  - `listUnsubscribe` (optional, default: `true`) - set to `false` to omit `List-Unsubscribe` and `List-Unsubscribe-Post` headers. Use for cold outreach where these headers signal bulk mail to Gmail
-- `transactional` (optional, default: `false`, set on the sequence not `sender`) - set to `true` for genuinely transactional sequences (onboarding tied to a purchase, receipts, account/security notices). Transactional sequences (and their `events` emails) send even to subscribers who have unsubscribed from marketing, and omit `List-Unsubscribe` headers. They are still blocked for subscribers suppressed by bounces/complaints. Do NOT mark marketing or nurture sequences transactional — abusing this gets your domain blocklisted.
+- `sequenceId`, a unique kebab-case ID such as `trial-expiring` or `onboarding`
+- `triggerEvent`, the EventBridge detail-type such as `trial.expiring` or `customer.created`
+- `subscriberMapping`, the JSONPath mapping for subscriber fields (defaults to `$.detail.email`, `$.detail.firstName`, and `$.detail` for attributes)
+- `timeoutMinutes`, how long a Step Functions execution can run before timing out
+- `emails`, an ordered list where each entry has `templateName` (kebab-case slug), `subject`, `previewText`, `body`, and `delayBefore` (`0` for immediate, or a wait duration such as `2 days` or `1 week`)
+- `variants` (optional), for A/B tests where the user mentions split tests or variant testing; note which emails have variants, how many variants each has, what differs between them, and name them with `-a`, `-b`, `-c` suffixes (`welcome-a`, `welcome-b`)
+- `branching` (optional), any `choice` or `condition` logic
+- `events` (optional), one-off fire-and-forget emails triggered by events during the sequence
+- `sender`, the sending configuration for the sequence:
+  - `fromEmail`, an SES-verified sender address
+  - `fromName`, the display name shown in the From header
+  - `replyToEmail` (optional), a normal email address or an SES-managed inbox
+  - `captureReplies` (optional), set to `true` when `replyToEmail` is an SES-managed inbox that captures inbound replies through SES receipt rules, SNS, and Lambda
+  - `forwardRepliesTo` (optional), an address that receives forwarded copies of captured replies
+  - `listUnsubscribe` (optional, default `true`), set to `false` to omit `List-Unsubscribe` and `List-Unsubscribe-Post` headers for cold outreach
+- `transactional` (optional, default `false`, set on the sequence root rather than `sender`), set to `true` only for genuinely transactional flows such as purchase receipts or account security notices; transactional sequences send to unsubscribed addresses and omit `List-Unsubscribe` headers, while still blocking bounce or complaint suppressions
 
-Ask the user what type of sequence this is (e.g., transactional, marketing, cold outreach). For genuinely transactional sequences (onboarding tied to a purchase, receipts, account/security notices), set `transactional: true`. If cold outreach or the user wants a managed inbox for reply tracking, set `captureReplies: true` and confirm the SES inbound email address. For cold outreach, also set `listUnsubscribe: false` to avoid bulk mail filtering.
+Ask the user whether this sequence is transactional, marketing, or cold outreach. Set `transactional: true` only for genuinely transactional sequences. For cold outreach or reply tracking, confirm whether to set `captureReplies: true` and `listUnsubscribe: false`.
 
-If any of these are missing or ambiguous, ask the user to clarify before generating code. Present your parsed interpretation to the user and confirm before proceeding.
+If any required field is missing or ambiguous, ask the user before generating code. Present your parsed interpretation and confirm before proceeding.
 
 ### Step 2: Create the sequence folder
 
-Create `sequences/<sequenceId>/` with the following files. Pay attention to exact file paths.
+Create `sequences/<sequenceId>/` with these files.
 
-**`sequences/<sequenceId>/package.json`:**
+#### `sequences/<sequenceId>/package.json`
 
 ```json
 {
@@ -91,7 +82,7 @@ Create `sequences/<sequenceId>/` with the following files. Pay attention to exac
 }
 ```
 
-**`sequences/<sequenceId>/tsconfig.json`:**
+#### `sequences/<sequenceId>/tsconfig.json`
 
 ```json
 {
@@ -107,9 +98,9 @@ Create `sequences/<sequenceId>/` with the following files. Pay attention to exac
 
 ### Step 3: Create `sequence.config.ts`
 
-**CRITICAL:** This file MUST be at `sequences/<sequenceId>/sequence.config.ts` - NOT inside `src/`. CDK auto-discovers sequences by looking for `sequences/*/sequence.config.ts` at the sequence root. If it's inside `src/`, CDK won't find it and no state machine will be created.
+Place this file at `sequences/<sequenceId>/sequence.config.ts`, not inside `src/`. CDK discovers sequences by scanning `sequences/*/sequence.config.ts`.
 
-The config must satisfy the `SequenceDefinition` type from `@mailshot/shared`. Here is the full shape:
+The config must satisfy `SequenceDefinition` from `@mailshot/shared`:
 
 ```typescript
 import type { SequenceDefinition } from "@mailshot/shared";
@@ -121,10 +112,10 @@ export default {
   sender: {
     fromEmail: "<fromEmail>",
     fromName: "<fromName>",
-    replyToEmail: "<replyToEmail>", // optional
-    // captureReplies: true,              // optional, for SES managed inbox
-    // forwardRepliesTo: "team@example.com", // optional, forward replies to inbox
-    // listUnsubscribe: false,               // optional, omit List-Unsubscribe headers
+    // replyToEmail: "<replyToEmail>",
+    // captureReplies: true,
+    // forwardRepliesTo: "team@example.com",
+    // listUnsubscribe: false,
   },
   trigger: {
     detailType: "<triggerEvent>",
@@ -135,20 +126,7 @@ export default {
     },
   },
   timeoutMinutes: 43200,
-  steps: [
-    // Standard send step:
-    // { type: "send", templateKey: `${id}/<templateName>`, subject: "..." },
-    //
-    // A/B variant send step:
-    // {
-    //   type: "send",
-    //   variants: [
-    //     { templateKey: `${id}/<templateName>-a`, subject: "Subject A" },
-    //     { templateKey: `${id}/<templateName>-b`, subject: "Subject B" },
-    //   ],
-    // },
-  ],
-  // Optional: fire-and-forget emails triggered by events during the sequence
+  steps: [{ type: "send", templateKey: `${id}/<templateName>`, subject: "..." }],
   events: [
     {
       detailType: "customer.first_sale",
@@ -161,13 +139,13 @@ export default {
 
 #### Step types
 
-**Send** - sends an email via the SendEmailFn Lambda:
+A single send step invokes `SendEmailFn`:
 
 ```typescript
 { type: "send", templateKey: `${id}/<templateName>`, subject: "..." }
 ```
 
-**Send with A/B variants** - provide an array of variants instead of a single templateKey/subject. Variant assignment is deterministic per subscriber per sequence (same subscriber always gets the same variant across all steps):
+An A/B variant send step replaces `templateKey` and `subject` with a `variants` array. Variant assignment is deterministic per subscriber and sequence:
 
 ```typescript
 {
@@ -179,7 +157,7 @@ export default {
 }
 ```
 
-**Wait** - pauses the Step Function execution:
+A wait step pauses the Step Functions execution:
 
 ```typescript
 { type: "wait", days: 2 }
@@ -187,7 +165,7 @@ export default {
 { type: "wait", minutes: 30 }
 ```
 
-**Choice** - native Step Functions branching on a field in the execution input. No Lambda invocation - evaluated directly in the state machine. Use this for branching on subscriber attributes passed in via the event:
+A choice step branches inside Step Functions on a field in the execution input without invoking Lambda. Nested choices converge automatically:
 
 ```typescript
 {
@@ -201,49 +179,42 @@ export default {
 }
 ```
 
-Choices can be nested (e.g., branch on platform, then on country within each platform). All branches converge automatically - steps after a choice run for all branches.
-
-**Condition** - Lambda-based check that queries DynamoDB. Use this only when the data isn't in the execution input (e.g., checking send history or subscriber profile fields that changed after the sequence started):
+A condition step runs a Lambda check against DynamoDB when the needed data is not in the execution input:
 
 ```typescript
 {
   type: "condition",
   check: "has_been_sent",
   templateKey: `${id}/<templateName>`,
-  then: [],  // skip
+  then: [],
   else: [{ type: "send", templateKey: "...", subject: "..." }],
 }
 ```
 
-Available checks:
+Supported condition checks:
 
-- `has_been_sent` - requires `templateKey`. True if the subscriber has already been sent this template.
-- `subscriber_field_exists` - requires `field`. True if the field exists on the subscriber's DynamoDB profile attributes.
-- `subscriber_field_equals` - requires `field` and `value`. True if the profile attribute matches the value.
+- `has_been_sent` requires `templateKey` and checks whether the subscriber has already received that template.
+- `subscriber_field_exists` requires `field` and checks whether that attribute exists on the DynamoDB profile.
+- `subscriber_field_equals` requires `field` and `value` and checks whether the profile attribute matches `value`.
 
-**When to use `choice` vs `condition`:** Use `choice` for branching on data that's available in the execution input (subscriber attributes from the triggering event). Use `condition` only when you need to query DynamoDB at runtime (send history, profile changes after sequence start).
+Use `choice` for data present in the triggering event, and use `condition` only when you need a runtime DynamoDB lookup.
 
 ### Step 4: Generate React Email templates
 
-For each email, create a file at `sequences/<sequenceId>/src/emails/<templateName>.tsx`.
+Create one file per email at `sequences/<sequenceId>/src/emails/<templateName>.tsx`.
 
-**For A/B variant emails:** Create a separate template file for each variant. For example, if a send step has variants `welcome-a` and `welcome-b`, create:
+For A/B variants, create a separate file for each variant, such as `welcome-a.tsx` and `welcome-b.tsx`, with distinct, testable copy or layout.
 
-- `sequences/<sequenceId>/src/emails/welcome-a.tsx`
-- `sequences/<sequenceId>/src/emails/welcome-b.tsx`
+Each React Email template must:
 
-Each variant template is a standalone file with its own subject, heading, body content, etc. Make the differences between variants meaningful and testable (e.g., different headline copy, different CTA text, different tone).
-
-If using React Email:
-
-- Import from `@react-email/components`
-- Use Liquid placeholders: `firstName` and `unsubscribeUrl` as props with defaults
+- Import components from `@react-email/components`
+- Accept Liquid placeholders (`firstName` and `unsubscribeUrl`) as props with defaults
 - Include `<Preview>` with preheader text
-- Include unsubscribe link in footer
+- Include an unsubscribe link in the footer (for marketing sequences)
 
-### Step 5: Create render script
+### Step 5: Create the render script
 
-Create `sequences/<sequenceId>/src/render.ts`. The `OUT_DIR` MUST be derived from the sequence config's `id` field - never hardcode the sequence ID in the path. Use `__dirname` to resolve relative to the file, not `process.cwd()`:
+Create `sequences/<sequenceId>/src/render.ts`. Derive `OUT_DIR` from `config.id` and `__dirname` instead of hardcoding the sequence ID or relying on `process.cwd()`:
 
 ```typescript
 import config from "../sequence.config.js";
@@ -251,18 +222,18 @@ import config from "../sequence.config.js";
 const OUT_DIR = path.join(__dirname, `../../../build/${config.id}/templates`);
 ```
 
-This ensures renaming a sequence only requires changing the `id` in `sequence.config.ts` - the render script picks it up automatically.
-
 ### Step 6: Install and verify
+
+Run:
 
 ```bash
 pnpm install
 pnpm --filter <sequenceId> build
-npx cdk synth
+pnpm synth
 ```
 
-All commands must succeed before the skill is complete.
+All commands must succeed before finishing.
 
-### What you do NOT need to edit
+### What you do not need to edit
 
-- CDK infrastructure files - sequences are auto-discovered from `sequences/*/sequence.config.ts`
+Do not edit CDK infrastructure files. CDK discovers sequences from `sequences/*/sequence.config.ts`.

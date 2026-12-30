@@ -6,39 +6,39 @@ import { ChevronDown } from "lucide-react";
 const FAQ_ITEMS = [
   {
     id: "what-is-mailshot",
-    question: "What is Mailshot and how is it different from hosted email platforms?",
+    question: "What is Mailshot and how does it differ from hosted email platforms?",
     answer:
-      "Mailshot is an MIT-licensed, open-source email infrastructure library and AI studio that runs inside your own AWS account. Instead of paying monthly per-contact SaaS fees and storing subscriber lists on vendor servers, Mailshot deploys Amazon SES, Step Functions, EventBridge, Lambda, DynamoDB, and S3 directly to your AWS account. You pay AWS only for usage and keep full ownership of your code and subscriber data.",
+      "Mailshot is an MIT-licensed, open-source email platform and AI studio that runs inside your own AWS account. Instead of charging per-contact SaaS fees or storing subscriber lists on vendor servers, Mailshot deploys Amazon SES, Step Functions, EventBridge, Lambda, DynamoDB, and S3 to your account. You pay AWS only for usage and keep ownership of your code and subscriber data.",
   },
   {
     id: "ai-email-studio",
     question: "How does the AI Email Design Studio work?",
     answer:
-      "Mailshot Studio pairs a conversational AI composer with 56 validated React Email blocks and 6 starter presets. Describe the email you want or attach images and GIFs, and the studio generates structured component layouts that compile into email-safe HTML and automatic plain-text fallbacks while preserving LiquidJS variables like {{ firstName }} for live send-time personalization.",
+      "Mailshot Studio pairs a conversational AI composer with 56 validated email components and 6 starter presets. Describe an email or attach images and GIFs, and the studio streams a @json-render JSON spec rendered through @mailshot/email-components. It outputs email-safe HTML and plain-text fallbacks while preserving LiquidJS variables such as {{ firstName }}.",
   },
   {
     id: "ai-providers",
     question: "Which AI providers can I use?",
     answer:
-      "Mailshot uses a Ports and Adapters layer in @mailshot/ai so you are never tied to a single model vendor. Connect Anthropic Direct, AWS Bedrock (using IAM credentials inside your own AWS account), OpenAI, Google Gemini, or any OpenAI-compatible gateway such as Vercel AI Gateway, OpenRouter, or local Ollama.",
+      "Mailshot uses a Ports and Adapters layer in @mailshot/ai so you can switch model vendors at any time. Connect Anthropic Direct, AWS Bedrock with IAM credentials in your own AWS account, OpenAI, Google Gemini, or any OpenAI-compatible gateway such as Vercel AI Gateway, OpenRouter, or local Ollama.",
   },
   {
     id: "aws-cost",
     question: "How much does it cost to run on AWS?",
     answer:
-      "There is no Mailshot license fee or per-contact markup. At 10,000 subscribers running multi-step onboarding sequences and broadcasts, total AWS costs across Amazon SES, Step Functions, DynamoDB, S3, and Lambda typically land around $12 per month — compared to $110–$140 per month on hosted email SaaS plans. Nothing idles or bills while no emails are sending.",
+      "Mailshot has no license fee or per-contact markup. At 10,000 subscribers running multi-step sequences and broadcasts, AWS costs across SES, Step Functions, DynamoDB, S3, and Lambda typically land around $12 per month, compared to $110 to $140 per month on hosted email SaaS plans. Nothing idles or bills when no emails are sending.",
   },
   {
     id: "local-or-vercel",
     question: "Can I run Mailshot Studio locally or deploy it to Vercel?",
     answer:
-      "Yes to both. Run pnpm studio locally during development to design emails, inspect subscribers, and deploy CDK changes straight from your workstation. When you want shared browser access for your team, deploy @mailshot/studio to Vercel or any Node.js host configured with scoped AWS IAM credentials.",
+      "Yes to both. Run pnpm studio locally (bound to 127.0.0.1 by default) to design emails, inspect subscribers, and deploy CDK changes from your workstation. For shared team access, deploy @mailshot/studio in cloud mode to Vercel or any Node.js host with scoped AWS IAM credentials.",
   },
   {
     id: "claude-code-mcp",
-    question: "Can I still manage Mailshot through Claude Code and MCP?",
+    question: "Can I manage Mailshot through Claude Code and MCP?",
     answer:
-      "Yes. Mailshot includes @mailshot/mcp with 23 typed MCP tools for subscribers, sequences, templates, broadcasts, suppression lists, and SES delivery metrics. Wire it up with claude mcp add mailshot -- npx @mailshot/mcp and switch freely between Studio and Claude Code against the same AWS tables.",
+      "Yes. Mailshot includes @mailshot/mcp with 25 typed MCP tools for subscribers, sequences, templates, broadcasts, suppression lists, and SES delivery metrics. Register it with claude mcp add mailshot -- npx @mailshot/mcp and switch freely between Mailshot Studio and Claude Code against the same AWS tables.",
   },
 ] as const;
 

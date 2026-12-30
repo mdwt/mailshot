@@ -3,7 +3,7 @@ import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as tasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import type * as lambda from "aws-cdk-lib/aws-lambda";
 import { Construct } from "constructs";
-import { pascalCase, sequenceStateMachineName } from "@mailshot/shared";
+import { durationToSeconds, pascalCase, sequenceStateMachineName } from "@mailshot/shared";
 import type {
   SequenceDefinition,
   SequenceStep,
@@ -13,6 +13,8 @@ import type {
   ChoiceStep,
   SenderConfig,
 } from "@mailshot/shared";
+
+type RuntimeSenderConfig = Omit<SenderConfig, "captureReplies" | "forwardRepliesTo">;
 
 export interface StateMachinesProps {
   stackName: string;
@@ -55,7 +57,6 @@ export class StateMachinesConstruct extends Construct {
   ): sfn.StateMachine {
     const prefix = pascalCase(def.id);
 
-    // Register task
     const register = new tasks.LambdaInvoke(this, `${prefix}-Register`, {
       lambdaFunction: sendEmailFn,
       payload: sfn.TaskInput.fromObject({
@@ -69,10 +70,13 @@ export class StateMachinesConstruct extends Construct {
       payloadResponseOnly: true,
     });
 
-    // Sender config for send payloads (strip captureReplies - it's CDK-only)
-    const { captureReplies: _, ...senderPayload } = def.sender;
+    // Strip CDK-only reply routing fields before embedding sender in ASL payloads.
+    const {
+      captureReplies: _captureReplies,
+      forwardRepliesTo: _forwardRepliesTo,
+      ...senderPayload
+    } = def.sender;
 
-    // Build step chain
     const chain = this.buildChain(
       prefix,
       def.steps,
@@ -84,7 +88,6 @@ export class StateMachinesConstruct extends Construct {
       def.transactional ?? false,
     );
 
-    // Complete task
     const complete = new tasks.LambdaInvoke(this, `${prefix}-Complete`, {
       lambdaFunction: sendEmailFn,
       payload: sfn.TaskInput.fromObject({
@@ -99,13 +102,9 @@ export class StateMachinesConstruct extends Construct {
 
     const succeed = new sfn.Succeed(this, `${prefix}-Done`);
 
-    // Chain: Register → steps → Complete → Succeed
-    let definition: sfn.IChainable;
-    if (chain) {
-      definition = register.next(chain).next(complete).next(succeed);
-    } else {
-      definition = register.next(complete).next(succeed);
-    }
+    const definition: sfn.IChainable = chain
+      ? register.next(chain).next(complete).next(succeed)
+      : register.next(complete).next(succeed);
 
     return new sfn.StateMachine(this, `${prefix}Sequence`, {
       stateMachineName: sequenceStateMachineName(stackName, def.id),
@@ -121,7 +120,7 @@ export class StateMachinesConstruct extends Construct {
     checkConditionFn: lambda.IFunction,
     ctx: { counter: number },
     sequenceId: string,
-    sender: Omit<SenderConfig, "captureReplies">,
+    sender: RuntimeSenderConfig,
     transactional: boolean,
   ): sfn.Chain | null {
     let chain: sfn.Chain | null = null;
@@ -172,6 +171,10 @@ export class StateMachinesConstruct extends Construct {
             transactional,
           );
           break;
+        default: {
+          const _exhaustive: never = step;
+          throw new Error(`Unhandled sequence step: ${JSON.stringify(_exhaustive)}`);
+        }
       }
 
       chain = chain ? chain.next(state) : sfn.Chain.start(state);
@@ -186,16 +189,19 @@ export class StateMachinesConstruct extends Construct {
     step: SendStep,
     sendEmailFn: lambda.IFunction,
     sequenceId: string,
-    sender: Omit<SenderConfig, "captureReplies">,
+    sender: RuntimeSenderConfig,
     transactional: boolean,
   ): tasks.LambdaInvoke {
+    const sendTarget =
+      step.variants !== undefined
+        ? { variants: step.variants }
+        : { templateKey: step.templateKey, subject: step.subject };
+
     const task = new tasks.LambdaInvoke(this, `${prefix}-Send${n}`, {
       lambdaFunction: sendEmailFn,
       payload: sfn.TaskInput.fromObject({
         action: "send",
-        ...(step.variants
-          ? { variants: step.variants }
-          : { templateKey: step.templateKey, subject: step.subject }),
+        ...sendTarget,
         sequenceId,
         sender,
         transactional,
@@ -209,15 +215,11 @@ export class StateMachinesConstruct extends Construct {
   }
 
   private buildWaitStep(prefix: string, n: number, step: WaitStep): sfn.Wait {
-    const totalSeconds =
-      (step.days ?? 0) * 86400 + (step.hours ?? 0) * 3600 + (step.minutes ?? 0) * 60;
-
     return new sfn.Wait(this, `${prefix}-Wait${n}`, {
-      time: sfn.WaitTime.duration(cdk.Duration.seconds(totalSeconds)),
+      time: sfn.WaitTime.duration(cdk.Duration.seconds(durationToSeconds(step))),
     });
   }
 
-  // Lambda-based condition check (reads from DynamoDB - for has_been_sent etc.)
   private buildConditionStep(
     prefix: string,
     n: number,
@@ -226,17 +228,30 @@ export class StateMachinesConstruct extends Construct {
     checkConditionFn: lambda.IFunction,
     ctx: { counter: number },
     sequenceId: string,
-    sender: Omit<SenderConfig, "captureReplies">,
+    sender: RuntimeSenderConfig,
     transactional: boolean,
   ): sfn.IChainable {
+    let checkPayload: Record<string, string>;
+    switch (step.check) {
+      case "subscriber_field_exists":
+        checkPayload = { check: step.check, field: step.field };
+        break;
+      case "subscriber_field_equals":
+        checkPayload = { check: step.check, field: step.field, value: step.value };
+        break;
+      case "has_been_sent":
+        checkPayload = { check: step.check, templateKey: step.templateKey };
+        break;
+      default: {
+        const _exhaustive: never = step;
+        throw new Error(`Unhandled condition check: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+
     const checkTask = new tasks.LambdaInvoke(this, `${prefix}-Check${n}`, {
       lambdaFunction: checkConditionFn,
       payload: sfn.TaskInput.fromObject({
-        check: step.check,
-        ...(step.field !== null && step.field !== undefined && { field: step.field }),
-        ...(step.value !== null && step.value !== undefined && { value: step.value }),
-        ...(step.templateKey !== null &&
-          step.templateKey !== undefined && { templateKey: step.templateKey }),
+        ...checkPayload,
         "subscriber.$": "$.subscriber",
       }),
       resultPath: "$.conditionResult",
@@ -276,13 +291,11 @@ export class StateMachinesConstruct extends Construct {
     const converge = new sfn.Pass(this, `${prefix}-CondMerge${n}`);
     choice.afterwards().next(converge);
 
-    // Chain: checkTask → choice → (branches) → converge
-    // Use custom chain so the end state is converge (chainable), not choice
+    // Use a custom chain so the end state is converge (chainable), not Choice.
     const checkChain = sfn.Chain.start(checkTask).next(choice);
     return sfn.Chain.custom(checkChain.startState, [converge], converge);
   }
 
-  // Native Step Functions Choice - no Lambda, evaluates JSONPath directly
   private buildChoiceStep(
     prefix: string,
     n: number,
@@ -291,12 +304,11 @@ export class StateMachinesConstruct extends Construct {
     checkConditionFn: lambda.IFunction,
     ctx: { counter: number },
     sequenceId: string,
-    sender: Omit<SenderConfig, "captureReplies">,
+    sender: RuntimeSenderConfig,
     transactional: boolean,
   ): sfn.IChainable {
     const choice = new sfn.Choice(this, `${prefix}-Choice${n}`);
 
-    // Build each branch and wire it to the Choice
     for (const branch of step.branches) {
       const branchChain = this.buildChain(
         prefix,
@@ -313,7 +325,6 @@ export class StateMachinesConstruct extends Construct {
       }
     }
 
-    // Default/otherwise branch
     if (step.default && step.default.length > 0) {
       const defaultChain = this.buildChain(
         prefix,
@@ -336,11 +347,10 @@ export class StateMachinesConstruct extends Construct {
       choice.otherwise(new sfn.Pass(this, `${prefix}-DefaultPass${ctx.counter}`));
     }
 
-    // Converge all branches into a single Pass so the chain can continue
     const converge = new sfn.Pass(this, `${prefix}-ChoiceMerge${n}`);
     choice.afterwards().next(converge);
 
-    // Return a Chain that starts at choice but ends at converge (chainable)
+    // Return a custom chain ending at converge so subsequent steps can attach after Choice.
     return sfn.Chain.custom(choice.startState, [converge], converge);
   }
 }

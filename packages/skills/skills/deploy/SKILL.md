@@ -1,11 +1,11 @@
 ---
-description: Deploy the full stack to AWS. ALWAYS use this skill when the user says "deploy" - never run `pnpm deploy` or `npx cdk deploy` directly. Trigger phrases: "deploy", "deploy onboarding", "ship it", "push to AWS", "deploy to AWS", "cdk deploy", "go live", "deploy <sequenceId>".
+description: Deploy the full stack to AWS. ALWAYS use this skill when the user says "deploy" instead of running `pnpm deploy` or `npx cdk deploy` directly. Trigger phrases: "deploy", "deploy onboarding", "ship it", "push to AWS", "deploy to AWS", "cdk deploy", "go live", "deploy <sequenceId>".
 disable-model-invocation: true
 ---
 
 # Deploy
 
-Full deployment workflow: validate all sequences, build everything, generate all artifacts into `build/`, verify with the user, and deploy to AWS.
+Validate all sequences, build the workspace, synthesize artifacts into `build/`, review the output with the user, and deploy to AWS.
 
 ## Usage
 
@@ -15,80 +15,61 @@ Full deployment workflow: validate all sequences, build everything, generate all
 
 ## Instructions
 
-Run through each phase below in order. Stop at the first failure with a clear error message. Always ask for confirmation before the final `cdk deploy` step.
+Run each phase in order. Stop at the first failure with a clear error message. Ask for explicit confirmation before running `pnpm cdk:deploy`.
 
 ### Phase 1: Validate all sequences
 
-Run `/validate-sequence` (no argument - validates all sequences). If any sequence fails validation, stop and report the errors. Do not proceed to build/deploy with invalid configs.
+Run `/validate-sequence` without arguments to validate every sequence. If any sequence fails validation, stop and report the errors.
 
-### Phase 2: Build shared dependencies
+### Phase 2: Build workspace packages
 
 ```bash
 pnpm build
 ```
 
-This builds all packages in the correct order.
+This builds all packages and renders sequence templates in dependency order.
 
 ### Phase 3: Verify all template HTML files
 
-After building, collect every `templateKey` from every `sequence.config.ts` (send steps recursively + events) and verify the corresponding `build/<sequenceId>/templates/<templateName>.html` file exists (where `templateKey` is `<sequenceId>/<templateName>`).
+Collect every `templateKey` from every `sequence.config.ts` across single send steps, A/B `variants` arrays, and `events`. For each key (`<sequenceId>/<name>`), verify `build/<sequenceId>/templates/<name>.html` exists.
 
-If any are missing, report which templateKeys are missing and which sequence they belong to. This catches cases where:
+If any files are missing, report the missing template keys and sequence IDs. Missing files indicate an uncreated template file, a silent render failure, or a typo in `templateKey`.
 
-- A template was referenced in the config but the .tsx file was never created
-- The render script failed silently for a specific template
-- A templateKey has a typo
-
-### Phase 4: CDK synth
+### Phase 4: Synthesize CDK stack
 
 ```bash
 pnpm synth
 ```
 
-This loads `.env` automatically (including `AWS_PROFILE`) via `dotenv-cli`. Never run `npx cdk synth` directly.
+This loads `.env` (including `AWS_PROFILE`) via `dotenv-cli`. Do not run raw `npx cdk synth`.
 
-Review the synth output for any errors or warnings. If synth fails, report the error and stop.
+Review the synthesis output for errors or warnings. If synthesis fails, report the error and stop.
 
-### Phase 5: Review build artifacts with user
+### Phase 5: Review build artifacts with the user
 
-Show the user a complete summary of all generated artifacts in `build/`:
+Present a summary of all generated artifacts in `build/`:
 
-- **For each sequence**: list the `build/<sequenceId>/templates/` files
-- **CDK output**: confirm `build/cdk/` contains synthesized CloudFormation templates
-- Show total counts: number of sequences, templates per sequence, total templates
+- List the rendered files under `build/<sequenceId>/templates/` for each sequence.
+- Confirm `build/cdk.out/` contains the synthesized CloudFormation templates.
+- Report total sequence count, templates per sequence, and total template count.
 
-Then show a deployment summary:
+Then present a deployment summary listing each sequence with its step count, event count, and detected changes.
 
-- List of sequences (with step count and event count for each)
-- Any changes detected (new sequences, modified configs)
-
-Ask: **"All build artifacts are in `build/`. Please review the files above. Ready to deploy? This will update the live AWS stack."**
-
-Only proceed after the user confirms.
+Ask the user to review the artifacts and confirm before updating the live AWS stack. Proceed only after explicit approval.
 
 ### Phase 6: Deploy
 
 ```bash
-pnpm run cdk:deploy
+pnpm cdk:deploy
 ```
 
-This loads `.env` automatically (including `AWS_PROFILE`) via `dotenv-cli`. Never run `npx cdk deploy` or `pnpm deploy` directly (`pnpm deploy` is a built-in pnpm command and will fail).
+This loads `.env` (including `AWS_PROFILE`) via `dotenv-cli`. Never run raw `npx cdk deploy` or `pnpm deploy` (`pnpm deploy` is a built-in pnpm command and fails).
 
-This command handles everything:
+This command updates DynamoDB tables, deploys Lambda functions, creates or updates Step Functions state machines and EventBridge rules, uploads rendered HTML templates from `build/<sequenceId>/templates/` to S3, and updates SES configuration.
 
-- Updates DynamoDB tables if needed
-- Deploys Lambda functions
-- Creates/updates Step Functions state machines
-- Creates/updates EventBridge rules
-- Uploads all rendered HTML templates to S3 (via CDK BucketDeployment from `build/<sequenceId>/templates/`)
-- Updates SES configuration
+### Phase 7: Verify post-deploy outputs
 
-### Phase 7: Post-deploy verification
-
-After deploy completes, report:
-
-- Stack outputs (table name, template bucket, unsubscribe URL, event bus name)
-- Any CloudFormation warnings
+After deployment completes, report the stack outputs (table name, template bucket, unsubscribe URL, and event bus name) and any CloudFormation warnings:
 
 ```
 Deploy complete.

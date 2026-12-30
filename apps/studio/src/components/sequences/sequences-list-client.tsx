@@ -31,6 +31,10 @@ function statusBadge(status: SequenceDeployStatus) {
       return <Badge tone="accent">Local draft</Badge>;
     case "deployed-only":
       return <Badge tone="neutral">Cloud only</Badge>;
+    default: {
+      const _exhaustive: never = status;
+      return _exhaustive;
+    }
   }
 }
 
@@ -285,7 +289,6 @@ export function SequencesListClient({ initialData }: SequencesListClientProps) {
         }
       />
 
-      {/* Calm borderless recessed summary metrics */}
       <div className="rounded-xl bg-surface-sunken/70 p-5">
         <dl className="grid grid-cols-2 gap-6 lg:grid-cols-4">
           <div className="flex min-w-0 flex-col gap-1">

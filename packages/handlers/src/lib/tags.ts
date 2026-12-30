@@ -12,8 +12,6 @@ import { createLogger } from "./logger.js";
 const logger = createLogger("tags");
 const dynamo = new DynamoDBClient({});
 
-// ── Internals ──────────────────────────────────────────────────────────────
-
 function normaliseTags(tags: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -128,8 +126,6 @@ async function applyTagDelta(tableName: string, email: string, delta: TagDelta):
     removed: toRemove.length,
   });
 }
-
-// ── Table-scoped primitives ────────────────────────────────────────────────
 
 /** Union `tags` into the subscriber's existing set. Returns the resulting set. */
 export async function addSubscriberTags(
